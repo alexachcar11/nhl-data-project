@@ -1,0 +1,107 @@
+"""Local page for power-play shot type and location.
+
+Run from the project folder:
+
+    python -m pp_shots.ingest
+    python -m pp_shots.server
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
+
+from pp_shots.analyze import DB_PATH, connect, meta, summary
+from pp_shots.ingest import DEFAULT_SEASONS
+
+ROOT = DB_PATH.parent.parent
+STATIC = ROOT / "static"
+HOST = "127.0.0.1"
+PORT = 8765
+
+
+class AppHandler(BaseHTTPRequestHandler):
+    def do_GET(self) -> None:
+        parsed = urlparse(self.path)
+        if parsed.path == "/api/meta":
+            self._meta()
+            return
+        if parsed.path == "/api/summary":
+            self._summary(parse_qs(parsed.query))
+            return
+        if parsed.path in {"/", "/index.html"}:
+            self._file(STATIC / "index.html", "text/html; charset=utf-8")
+            return
+        if parsed.path.startswith("/static/"):
+            relative = parsed.path.removeprefix("/static/")
+            path = (STATIC / relative).resolve()
+            if STATIC.resolve() not in path.parents and path != STATIC.resolve():
+                self.send_error(404)
+                return
+            content_type = {
+                ".js": "text/javascript; charset=utf-8",
+                ".css": "text/css; charset=utf-8",
+                ".html": "text/html; charset=utf-8",
+            }.get(path.suffix, "application/octet-stream")
+            self._file(path, content_type)
+            return
+        self.send_error(404)
+
+    def log_message(self, format: str, *args) -> None:
+        print(f"{self.address_string()} {format % args}")
+
+    def _meta(self) -> None:
+        try:
+            connection = connect()
+        except FileNotFoundError as error:
+            self._json({"error": str(error)}, status=503)
+            return
+        try:
+            self._json(meta(connection))
+        finally:
+            connection.close()
+
+    def _summary(self, query: dict[str, list[str]]) -> None:
+        raw_seasons = query.get("seasons", [",".join(str(season) for season in DEFAULT_SEASONS)])[0]
+        strength = query.get("strength", ["5v4"])[0]
+        try:
+            seasons = [int(part) for part in raw_seasons.split(",") if part]
+            payload = summary(seasons, strength)
+        except FileNotFoundError as error:
+            self._json({"error": str(error)}, status=503)
+            return
+        except (ValueError, sqlite3.Error) as error:
+            self._json({"error": str(error)}, status=400)
+            return
+        self._json(payload)
+
+    def _json(self, payload: dict, status: int = 200) -> None:
+        body = json.dumps(payload).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _file(self, path, content_type: str) -> None:
+        if not path.is_file():
+            self.send_error(404)
+            return
+        body = path.read_bytes()
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+def main() -> None:
+    server = ThreadingHTTPServer((HOST, PORT), AppHandler)
+    print(f"Power-play shots: http://{HOST}:{PORT}")
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()
