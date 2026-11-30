@@ -23,6 +23,12 @@
       <div id="strengths" class="choices"></div>
     </fieldset>
     <fieldset>
+      <legend>Team</legend>
+      <select id="team">
+        <option value="all">All teams</option>
+      </select>
+    </fieldset>
+    <fieldset>
       <legend>Rink color</legend>
       <div class="choices">
         <label><input type="radio" name="metric" value="sh" checked> Shooting %</label>
@@ -86,6 +92,28 @@
               <th>Shooting %</th>
               <th>xG %</th>
               <th>Goals above xG</th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="team-panel">
+      <div class="panel-head">
+        <h2>Teams</h2>
+        <p>Click a column to sort. Click a team to limit the rink and the other tables to that club.</p>
+      </div>
+      <div class="table-scroll">
+        <table id="team-table">
+          <thead>
+            <tr>
+              <th aria-sort="none"><button type="button" class="linkish" data-sort="label">Team</button></th>
+              <th aria-sort="none"><button type="button" class="linkish" data-sort="attempts">Shots</button></th>
+              <th aria-sort="none"><button type="button" class="linkish" data-sort="goals">Goals</button></th>
+              <th aria-sort="descending"><button type="button" class="linkish" data-sort="sh_pct">Shooting %</button></th>
+              <th aria-sort="none"><button type="button" class="linkish" data-sort="mean_xg">xG %</button></th>
+              <th aria-sort="none"><button type="button" class="linkish" data-sort="gax">Goals above xG</button></th>
             </tr>
           </thead>
           <tbody></tbody>

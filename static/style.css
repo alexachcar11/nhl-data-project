@@ -100,7 +100,36 @@ legend {
   align-items: start;
 }
 
-.matrix-panel { grid-column: 1 / -1; }
+.matrix-panel,
+.team-panel { grid-column: 1 / -1; }
+
+select, button.linkish {
+  font: inherit;
+  color: inherit;
+}
+
+select {
+  padding: 6px 8px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+th [data-sort] { cursor: pointer; font-weight: 700; letter-spacing: 0.06em; text-decoration: none; text-transform: uppercase; }
+th[aria-sort="ascending"] [data-sort]::after { content: " \2191"; }
+th[aria-sort="descending"] [data-sort]::after { content: " \2193"; }
+
+button.linkish {
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+  text-align: left;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+tr.picked td { box-shadow: inset 3px 0 0 var(--red); }
 
 .panel-head h2 {
   margin: 0;

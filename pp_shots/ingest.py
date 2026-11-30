@@ -51,6 +51,9 @@ COLUMN_CANDIDATES = {
     "away_empty": ("awayEmptyNet",),
     "home_skaters": ("homeSkatersOnIce",),
     "away_skaters": ("awaySkatersOnIce",),
+    "team_code": ("teamCode",),
+    "home_code": ("homeTeamCode",),
+    "away_code": ("awayTeamCode",),
 }
 
 REQUIRED = (
@@ -72,9 +75,9 @@ REQUIRED = (
 SHOT_EVENTS = {"SHOT", "GOAL", "MISS"}
 INSERT_SQL = """
 INSERT INTO shots (
-    season, game_id, goal, shot_type, x, y, xg,
+    season, game_id, team_code, goal, shot_type, x, y, xg,
     is_power_play, strength, zone, shooting_skaters, defending_skaters
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 """
 
 
@@ -124,6 +127,17 @@ def side_of_shot(row: dict[str, str], columns: dict[str, str]) -> str:
         if flag in {"0", "false", "away"}:
             return "AWAY"
     return team
+
+
+def shooting_club(row: dict[str, str], columns: dict[str, str], side: str) -> str:
+    if "team_code" in columns:
+        code = (row.get(columns["team_code"]) or "").strip().upper()
+        if code and code not in {"HOME", "AWAY"}:
+            return code
+    key = "home_code" if side == "HOME" else "away_code"
+    if key in columns:
+        return (row.get(columns[key]) or "").strip().upper()
+    return ""
 
 
 def as_int(value: str | None) -> int:
@@ -180,6 +194,7 @@ def load_zip(connection: sqlite3.Connection, path: Path) -> tuple[int, int]:
                     (
                         as_int(row.get(columns["season"])),
                         as_int(row.get(columns["game_id"])) if "game_id" in columns else None,
+                        shooting_club(row, columns, team),
                         goal,
                         shot_type,
                         x,
@@ -216,6 +231,7 @@ def create_database() -> sqlite3.Connection:
         CREATE TABLE shots (
             season INTEGER NOT NULL,
             game_id INTEGER,
+            team_code TEXT,
             goal INTEGER NOT NULL,
             shot_type TEXT NOT NULL,
             x REAL NOT NULL,
@@ -242,7 +258,7 @@ def ingest(seasons: tuple[int, ...] = DEFAULT_SEASONS) -> None:
             connection.commit()
             print(f"{path.name}: {kept:,} regular-season shots, {power_plays:,} power-play shots")
         connection.execute(
-            "CREATE INDEX idx_pp ON shots (is_power_play, season, strength)"
+            "CREATE INDEX idx_pp ON shots (is_power_play, season, strength, team_code)"
         )
         connection.commit()
         print("power-play shots by strength:")

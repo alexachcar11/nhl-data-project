@@ -22,6 +22,48 @@ STRENGTH_LABELS = {
     "all": "All power plays",
 }
 
+TEAM_NAMES = {
+    "ANA": "Anaheim",
+    "ARI": "Arizona",
+    "BOS": "Boston",
+    "BUF": "Buffalo",
+    "CAR": "Carolina",
+    "CBJ": "Columbus",
+    "CGY": "Calgary",
+    "CHI": "Chicago",
+    "COL": "Colorado",
+    "DAL": "Dallas",
+    "DET": "Detroit",
+    "EDM": "Edmonton",
+    "FLA": "Florida",
+    "LAK": "Los Angeles",
+    "MIN": "Minnesota",
+    "MTL": "Montreal",
+    "NJD": "New Jersey",
+    "NSH": "Nashville",
+    "NYI": "Islanders",
+    "NYR": "Rangers",
+    "OTT": "Ottawa",
+    "PHI": "Philadelphia",
+    "PIT": "Pittsburgh",
+    "SEA": "Seattle",
+    "SJS": "San Jose",
+    "STL": "St. Louis",
+    "TBL": "Tampa Bay",
+    "TOR": "Toronto",
+    "UTA": "Utah",
+    "VAN": "Vancouver",
+    "VGK": "Vegas",
+    "WPG": "Winnipeg",
+    "WSH": "Washington",
+}
+
+
+def team_name(code: str | None) -> str:
+    if not code:
+        return "Unknown"
+    return TEAM_NAMES.get(code, code)
+
 
 def season_label(season: int) -> str:
     return f"{season}–{str(season + 1)[-2:]}"
@@ -75,7 +117,7 @@ def meta(connection: sqlite3.Connection) -> dict:
     return {"seasons": seasons, "strengths": strengths, "min_attempts": MIN_ATTEMPTS}
 
 
-def _filters(seasons: list[int], strength: str) -> tuple[str, list]:
+def _filters(seasons: list[int], strength: str, team: str | None = None) -> tuple[str, list]:
     if not seasons:
         raise ValueError("Choose at least one season")
     placeholders = ", ".join("?" for _ in seasons)
@@ -84,6 +126,9 @@ def _filters(seasons: list[int], strength: str) -> tuple[str, list]:
     if strength != "all":
         sql += " AND strength = ?"
         params.append(strength)
+    if team and team != "all":
+        sql += " AND team_code = ?"
+        params.append(team)
     return sql, params
 
 
@@ -198,11 +243,14 @@ def _headline(
     overall: dict,
     strength: str,
     seasons: list[int],
+    team: str | None = None,
 ) -> str:
     span = _season_span(seasons)
     strength_name = STRENGTH_LABELS.get(strength, strength)
+    club = f"For {team_name(team)}, " if team and team != "all" else ""
     if overall["attempts"] == 0:
-        return f"No {strength_name.lower()} shots in {span}."
+        subject = f"for {team_name(team)} " if team and team != "all" else ""
+        return f"No {strength_name.lower()} shots {subject}in {span}."
     overall_pct = _pct(overall["sh_pct"])
     qualified_types = [
         row for row in by_type if row["qualified"] and row["key"] not in {"UNKNOWN", ""}
@@ -218,8 +266,9 @@ def _headline(
             f"scored at {overall_pct}. No shot type has {MIN_ATTEMPTS} attempts yet."
         )
     best_type = max(qualified_types, key=lambda row: row["sh_pct"])
+    lead = "on" if club else "On"
     sentence = (
-        f"On the {strength_name.lower()} in {span}, {best_type['label'].lower()} shots "
+        f"{club}{lead} the {strength_name.lower()} in {span}, {best_type['label'].lower()} shots "
         f"score on {_pct(best_type['sh_pct'])} of unblocked attempts "
         f"(n={best_type['attempts']:,}), against the {strength_name.lower()} average of {overall_pct}."
     )
@@ -250,12 +299,26 @@ def _pct(value: float | None) -> str:
     return f"{value * 100:.1f}%"
 
 
-def summary(seasons: list[int], strength: str) -> dict:
+def summary(seasons: list[int], strength: str, team: str = "all") -> dict:
     if strength not in STRENGTH_LABELS:
         raise ValueError(f"Unknown strength: {strength}")
     connection = connect()
     try:
-        where, params = _filters(seasons, strength)
+        league_where, league_params = _filters(seasons, strength)
+        where, params = _filters(seasons, strength, team)
+        by_team = _sort_rates(
+            [
+                _rate_row(
+                    row["bucket"] or "",
+                    team_name(row["bucket"]),
+                    row["attempts"],
+                    row["goals"],
+                    row["xg_sum"],
+                    row["xg_n"],
+                )
+                for row in _grouped(connection, league_where, league_params, "team_code")
+            ]
+        )
         overall_rows = connection.execute(
             f"""
             SELECT COUNT(*) AS attempts,
@@ -337,15 +400,17 @@ def summary(seasons: list[int], strength: str) -> dict:
             "seasons": seasons,
             "strength": strength,
             "strength_label": STRENGTH_LABELS[strength],
+            "team": team,
             "min_attempts": MIN_ATTEMPTS,
             "min_hex": MIN_HEX,
             "zones": [{"id": zone, "label": ZONE_LABELS[zone]} for zone in ZONE_ORDER],
             "overall": overall,
+            "by_team": by_team,
             "by_type": by_type,
             "by_zone": by_zone,
             "by_type_zone": by_type_zone,
             "hexes": hex_bins(connection, where, params),
-            "headline": _headline(by_type, by_type_zone, overall, strength, seasons),
+            "headline": _headline(by_type, by_type_zone, overall, strength, seasons, team),
         }
     finally:
         connection.close()

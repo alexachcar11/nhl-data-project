@@ -66,9 +66,12 @@ class AppHandler(BaseHTTPRequestHandler):
     def _summary(self, query: dict[str, list[str]]) -> None:
         raw_seasons = query.get("seasons", [",".join(str(season) for season in DEFAULT_SEASONS)])[0]
         strength = query.get("strength", ["5v4"])[0]
+        team = query.get("team", ["all"])[0].strip().upper() or "ALL"
+        if team == "ALL":
+            team = "all"
         try:
             seasons = [int(part) for part in raw_seasons.split(",") if part]
-            payload = summary(seasons, strength)
+            payload = summary(seasons, strength, team)
         except FileNotFoundError as error:
             self._json({"error": str(error)}, status=503)
             return

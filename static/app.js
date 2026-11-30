@@ -1,7 +1,9 @@
 const state = {
   seasons: new Set(),
   strength: "5v4",
+  team: "all",
   metric: "sh",
+  teamSort: { key: "sh_pct", direction: "desc" },
   payload: null,
 };
 
@@ -13,6 +15,23 @@ const tip = document.querySelector("#tip");
 const statusEl = document.querySelector("#status");
 const headline = document.querySelector("#headline");
 const results = document.querySelector("#results");
+
+document.querySelector("#team").addEventListener("change", (event) => {
+  state.team = event.target.value;
+  load();
+});
+
+document.querySelectorAll("#team-table [data-sort]").forEach((header) => {
+  header.addEventListener("click", () => {
+    const key = header.dataset.sort;
+    if (state.teamSort.key === key) {
+      state.teamSort.direction = state.teamSort.direction === "asc" ? "desc" : "asc";
+    } else {
+      state.teamSort = { key, direction: key === "label" ? "asc" : "desc" };
+    }
+    if (state.payload) fillTeamTable(state.payload);
+  });
+});
 
 document.querySelectorAll('input[name="metric"]').forEach((input) => {
   input.addEventListener("change", () => {
@@ -96,12 +115,17 @@ async function load() {
   statusEl.textContent = "Updating…";
   const seasons = [...state.seasons].sort((a, b) => a - b).join(",");
   try {
-    const payload = await getJson(`/api/summary?seasons=${seasons}&strength=${state.strength}`);
+    const team = encodeURIComponent(state.team);
+    const payload = await getJson(
+      `/api/summary?seasons=${seasons}&strength=${state.strength}&team=${team}`,
+    );
     state.payload = payload;
     statusEl.hidden = true;
     headline.hidden = false;
     headline.textContent = payload.headline;
     results.hidden = false;
+    syncTeamSelect(payload.by_team);
+    fillTeamTable(payload);
     fillTable(document.querySelector("#type-table tbody"), payload.by_type, "label");
     fillTable(document.querySelector("#zone-table tbody"), payload.by_zone, "label");
     fillMatrix(payload);
@@ -117,6 +141,70 @@ async function getJson(url) {
   const body = await response.json();
   if (!response.ok) throw new Error(body.error || `Request failed (${response.status})`);
   return body;
+}
+
+function syncTeamSelect(teams) {
+  const select = document.querySelector("#team");
+  const previous = state.team;
+  const names = teams
+    .map((row) => ({ id: row.key, label: row.label }))
+    .sort((a, b) => a.label.localeCompare(b.label));
+  select.replaceChildren(new Option("All teams", "all"));
+  names.forEach((team) => select.append(new Option(team.label, team.id)));
+  const known = previous === "all" || names.some((team) => team.id === previous);
+  state.team = known ? previous : "all";
+  select.value = state.team;
+}
+
+function fillTeamTable(payload) {
+  const headers = document.querySelectorAll("#team-table [data-sort]");
+  headers.forEach((header) => {
+    header.closest("th").setAttribute(
+      "aria-sort",
+      header.dataset.sort === state.teamSort.key
+        ? (state.teamSort.direction === "asc" ? "ascending" : "descending")
+        : "none",
+    );
+  });
+  const rows = payload.by_team.slice().sort((a, b) => compareTeams(a, b));
+  const body = document.querySelector("#team-table tbody");
+  body.replaceChildren();
+  rows.forEach((row) => {
+    const tr = document.createElement("tr");
+    if (!row.qualified) tr.classList.add("thin");
+    if (row.key === state.team) tr.classList.add("picked");
+    const name = document.createElement("td");
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "linkish";
+    button.textContent = row.label;
+    button.addEventListener("click", () => {
+      state.team = state.team === row.key ? "all" : row.key;
+      document.querySelector("#team").value = state.team;
+      load();
+    });
+    name.append(button);
+    tr.append(
+      name,
+      cell(formatInt(row.attempts)),
+      cell(formatInt(row.goals)),
+      cell(formatPct(row.sh_pct)),
+      cell(formatPct(row.mean_xg)),
+      cell(formatSigned(row.gax)),
+    );
+    body.append(tr);
+  });
+}
+
+function compareTeams(a, b) {
+  const { key, direction } = state.teamSort;
+  const factor = direction === "asc" ? 1 : -1;
+  const left = a[key];
+  const right = b[key];
+  if (typeof left === "string" || typeof right === "string") {
+    return factor * String(left).localeCompare(String(right));
+  }
+  return factor * ((left ?? -Infinity) - (right ?? -Infinity));
 }
 
 function fillTable(body, rows, labelKey) {
