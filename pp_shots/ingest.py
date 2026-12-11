@@ -45,6 +45,8 @@ COLUMN_CANDIDATES = {
     "team_code": ("teamCode",),
     "home_code": ("homeTeamCode",),
     "away_code": ("awayTeamCode",),
+    "shooter_id": ("shooterPlayerId",),
+    "shooter_name": ("shooterName",),
 }
 
 REQUIRED = (
@@ -66,15 +68,17 @@ REQUIRED = (
 SHOT_EVENTS = {"SHOT", "GOAL", "MISS"}
 INSERT_SQL = """
 INSERT INTO shots (
-    season, game_id, team_code, goal, shot_type, x, y, xg,
+    season, game_id, team_code, shooter_id, shooter_name, goal, shot_type, x, y, xg,
     is_power_play, strength, zone, shooting_skaters, defending_skaters
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 """
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS shots (
     season INTEGER NOT NULL,
     game_id INTEGER,
     team_code TEXT,
+    shooter_id INTEGER,
+    shooter_name TEXT,
     goal INTEGER NOT NULL,
     shot_type TEXT NOT NULL,
     x REAL NOT NULL,
@@ -93,6 +97,7 @@ CREATE TABLE IF NOT EXISTS ingest_meta (
     remote_modified TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_pp ON shots (is_power_play, season, strength, team_code);
+CREATE INDEX IF NOT EXISTS idx_pp_shooter ON shots (is_power_play, season, shooter_id);
 """
 
 
@@ -205,11 +210,18 @@ def load_zip(connection: sqlite3.Connection, path: Path) -> tuple[int, int]:
                 shooting, defending = (home_skaters, away_skaters) if team == "HOME" else (away_skaters, home_skaters)
                 shot_type = (row.get(columns["shot_type"]) or "").strip().upper() or "UNKNOWN"
                 goal = 1 if as_int(row.get(columns["goal"])) or event == "GOAL" else 0
+                shooter_raw = row.get(columns["shooter_id"]) if "shooter_id" in columns else None
+                shooter_id = as_int(shooter_raw) if shooter_raw not in (None, "") else None
+                shooter_name = (
+                    (row.get(columns["shooter_name"]) or "").strip() if "shooter_name" in columns else ""
+                )
                 batch.append(
                     (
                         as_int(row.get(columns["season"])),
                         as_int(row.get(columns["game_id"])) if "game_id" in columns else None,
                         shooting_club(row, columns, team),
+                        shooter_id,
+                        shooter_name or None,
                         goal,
                         shot_type,
                         x,
@@ -237,6 +249,16 @@ def connect_db() -> sqlite3.Connection:
     connection = sqlite3.connect(DB_PATH)
     connection.execute("PRAGMA journal_mode = WAL")
     connection.execute("PRAGMA synchronous = NORMAL")
+    existing = connection.execute(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'shots'"
+    ).fetchone()
+    if existing:
+        columns = {row[1] for row in connection.execute("PRAGMA table_info(shots)")}
+        if "shooter_id" not in columns:
+            print("Rebuilding the shot table so it can store shooters.")
+            connection.execute("DROP TABLE shots")
+            connection.execute("DELETE FROM ingest_meta")
+            connection.commit()
     connection.executescript(SCHEMA)
     return connection
 

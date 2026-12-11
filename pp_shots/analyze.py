@@ -13,6 +13,8 @@ ROOT = Path(__file__).resolve().parent.parent
 DB_PATH = ROOT / "data" / "shots.sqlite"
 
 MIN_ATTEMPTS = 50
+MIN_PLAYER = 20
+MIN_PRIOR = 30
 MIN_HEX = 30
 HEX_SIZE = 7.5
 
@@ -420,6 +422,148 @@ def summary(seasons: list[int], strength: str, team: str = "all") -> dict:
             "by_type_zone": by_type_zone,
             "hexes": hex_bins(connection, where, params),
             "headline": _headline(by_type, by_type_zone, overall, strength, seasons, team),
+        }
+    finally:
+        connection.close()
+
+
+def _player_groups(connection: sqlite3.Connection, where: str, params: list) -> list[dict]:
+    teams: dict[int, dict[str, int]] = {}
+    names: dict[int, str] = {}
+    totals: dict[int, list[float]] = {}
+    for row in connection.execute(
+        f"""
+        SELECT shooter_id, shooter_name, team_code,
+               COUNT(*) AS attempts,
+               SUM(goal) AS goals,
+               COALESCE(SUM(xg), 0) AS xg_sum,
+               SUM(CASE WHEN xg IS NULL THEN 0 ELSE 1 END) AS xg_n
+        FROM shots
+        WHERE {where} AND shooter_id IS NOT NULL
+        GROUP BY shooter_id, shooter_name, team_code
+        """,
+        params,
+    ):
+        shooter = int(row["shooter_id"])
+        names[shooter] = row["shooter_name"] or names.get(shooter) or f"Player {shooter}"
+        club = row["team_code"] or ""
+        team_counts = teams.setdefault(shooter, {})
+        team_counts[club] = team_counts.get(club, 0) + row["attempts"]
+        cell = totals.get(shooter)
+        if cell is None:
+            cell = [0, 0, 0.0, 0]
+            totals[shooter] = cell
+        cell[0] += row["attempts"]
+        cell[1] += row["goals"] or 0
+        cell[2] += row["xg_sum"] or 0
+        cell[3] += row["xg_n"] or 0
+    rows = []
+    for shooter, (attempts, goals, xg_sum, xg_n) in totals.items():
+        clubs = sorted(teams.get(shooter, {}).items(), key=lambda item: (-item[1], item[0]))
+        codes = [code for code, _ in clubs if code]
+        rate = _rate_row(str(shooter), names[shooter], int(attempts), int(goals), xg_sum, int(xg_n))
+        rate["player_id"] = shooter
+        rate["team"] = codes[0] if codes else ""
+        rate["team_label"] = " / ".join(team_name(code) for code in codes[:2]) if codes else "—"
+        rate["qualified"] = attempts >= MIN_PLAYER
+        rows.append(rate)
+    return rows
+
+
+def _player_headline(rows: list[dict], strength: str, season: int, team: str | None) -> str:
+    strength_name = STRENGTH_LABELS.get(strength, strength)
+    span = season_label(season)
+    club = f" for {team_name(team)}" if team and team != "all" else ""
+    qualified = [row for row in rows if row["qualified"]]
+    if not qualified:
+        return (
+            f"No shooter{club} has {MIN_PLAYER} unblocked {strength_name.lower()} shots in {span} yet."
+        )
+    best = max(qualified, key=lambda row: row["gax"] if row["gax"] is not None else float("-inf"))
+    sentence = (
+        f"On the {strength_name.lower()} in {span}{club}, {best['label']} is "
+        f"{_signed(best['gax'])} goals above expected on {best['attempts']:,} unblocked shots "
+        f"({_pct(best['sh_pct'])} shooting)."
+    )
+    drops = [
+        row
+        for row in qualified
+        if row.get("gax_rate_delta") is not None and row["gax_rate_delta"] < 0
+    ]
+    if drops:
+        worst = min(drops, key=lambda row: row["gax_rate_delta"])
+        sentence += (
+            f" The steepest drop versus prior seasons is {worst['label']}, "
+            f"{_signed(worst['gax_rate_delta'] * 100)} GAx per 100 shots."
+        )
+    return sentence
+
+
+def _signed(value: float | None) -> str:
+    if value is None:
+        return "n/a"
+    return f"{value:+.1f}"
+
+
+def players(seasons: list[int], strength: str, team: str = "all") -> dict:
+    if strength not in STRENGTH_LABELS:
+        raise ValueError(f"Unknown strength: {strength}")
+    connection = connect()
+    try:
+        columns = {row[1] for row in connection.execute("PRAGMA table_info(shots)")}
+        if "shooter_id" not in columns:
+            raise ValueError("Restart the server to reload shot files with shooter names.")
+        current_season = max(seasons)
+        prior_seasons = [season for season in seasons if season < current_season]
+        if not prior_seasons:
+            prior_seasons = [
+                row["season"]
+                for row in connection.execute(
+                    "SELECT DISTINCT season FROM shots WHERE season < ? ORDER BY season",
+                    (current_season,),
+                )
+            ]
+        current_where, current_params = _filters([current_season], strength, team)
+        prior_where, prior_params = _filters(prior_seasons, strength) if prior_seasons else ("1 = 0", [])
+        current_rows = _player_groups(connection, current_where, current_params)
+        prior_map = {
+            row["player_id"]: row
+            for row in (_player_groups(connection, prior_where, prior_params) if prior_seasons else [])
+        }
+        for row in current_rows:
+            prior = prior_map.get(row["player_id"])
+            row["prior_attempts"] = prior["attempts"] if prior else 0
+            row["prior_sh_pct"] = prior["sh_pct"] if prior else None
+            row["prior_gax"] = prior["gax"] if prior else None
+            prior_ok = prior is not None and prior["attempts"] >= MIN_PRIOR
+            if prior_ok and row["sh_pct"] is not None and prior["sh_pct"] is not None:
+                row["sh_pct_delta"] = row["sh_pct"] - prior["sh_pct"]
+            else:
+                row["sh_pct_delta"] = None
+            current_rate = (row["gax"] / row["attempts"]) if row["gax"] is not None and row["attempts"] else None
+            prior_rate = (prior["gax"] / prior["attempts"]) if prior_ok and prior["gax"] is not None else None
+            row["gax_rate_delta"] = (
+                current_rate - prior_rate if current_rate is not None and prior_rate is not None else None
+            )
+        current_rows.sort(
+            key=lambda row: (
+                0 if row["qualified"] else 1,
+                -(row["gax"] if row["gax"] is not None else float("-inf")),
+                -(row["attempts"]),
+            )
+        )
+        return {
+            "season": current_season,
+            "season_label": season_label(current_season),
+            "prior_seasons": prior_seasons,
+            "prior_label": _season_span(prior_seasons) if prior_seasons else "",
+            "strength": strength,
+            "strength_label": STRENGTH_LABELS[strength],
+            "team": team,
+            "min_attempts": MIN_PLAYER,
+            "min_prior": MIN_PRIOR,
+            "by_player": current_rows,
+            "headline": _player_headline(current_rows, strength, current_season, team),
         }
     finally:
         connection.close()

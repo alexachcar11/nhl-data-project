@@ -1,0 +1,58 @@
+import { formatInt, formatPct, formatPctPoints, formatSigned, toggleSort } from "../format.js";
+import { StatTable } from "./StatTable.jsx";
+
+const PLAYER_COLUMNS = [
+  { key: "label", label: "Player", sort: "label" },
+  { key: "team_label", label: "Team", sort: "team_label" },
+  { key: "attempts", label: "Shots", sort: "attempts", format: "int" },
+  { key: "goals", label: "Goals", sort: "goals", format: "int" },
+  { key: "sh_pct", label: "Shooting %", sort: "sh_pct", format: "pct" },
+  { key: "mean_xg", label: "xG %", sort: "mean_xg", format: "pct" },
+  { key: "gax", label: "Goals above xG", sort: "gax", format: "signed" },
+  { key: "sh_pct_delta", label: "Δ shooting %", sort: "sh_pct_delta", format: "pctPoints" },
+  { key: "gax_rate_delta", label: "Δ GAx / 100", sort: "gax_rate_delta", format: "gaxRate" },
+];
+
+export function PlayersView({ payload, sort, onSort }) {
+  const prior = payload.prior_label
+    ? ` Change is versus ${payload.prior_label} at the same strength.`
+    : " No earlier seasons are available for a change column.";
+  const note = `${payload.season_label} unblocked power-play shots.${prior} Faded rows have fewer than ${payload.min_attempts} shots. A change needs ${payload.min_prior} prior shots.`;
+
+  return (
+    <>
+      <p className="headline">{payload.headline}</p>
+      <section className="player-panel">
+        <div className="panel-head">
+          <h2>Shooters</h2>
+          <p>{note}</p>
+        </div>
+        <StatTable
+          columns={PLAYER_COLUMNS}
+          rows={payload.by_player}
+          sort={sort}
+          onSort={(key) => onSort(toggleSort(sort, key, ["label", "team_label"]))}
+          rowClassName={(row) => (row.qualified ? "" : "thin")}
+          renderCell={(row, column) => {
+            if (column.key === "sh_pct_delta") {
+              return <Delta value={row.sh_pct_delta} text={formatPctPoints(row.sh_pct_delta)} />;
+            }
+            if (column.key === "gax_rate_delta") {
+              const scaled = row.gax_rate_delta == null ? null : row.gax_rate_delta * 100;
+              return <Delta value={scaled} text={formatSigned(scaled)} />;
+            }
+            if (column.format === "int") return formatInt(row[column.key]);
+            if (column.format === "pct") return formatPct(row[column.key]);
+            if (column.format === "signed") return formatSigned(row[column.key]);
+            return row[column.key];
+          }}
+        />
+      </section>
+    </>
+  );
+}
+
+function Delta({ value, text }) {
+  const cls = value > 0 ? "delta-up" : value < 0 ? "delta-down" : "";
+  return <span className={cls}>{text}</span>;
+}
