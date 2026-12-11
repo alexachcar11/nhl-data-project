@@ -15,10 +15,11 @@
 
   <nav class="tabs" role="tablist" aria-label="Views">
     <button type="button" class="tab" id="tab-league" role="tab" aria-selected="true" aria-controls="view-league">League</button>
+    <button type="button" class="tab" id="tab-types" role="tab" aria-selected="false" aria-controls="view-types">Shot Data</button>
     <button type="button" class="tab" id="tab-compare" role="tab" aria-selected="false" aria-controls="view-compare">Compare teams</button>
   </nav>
 
-  <div id="view-league" role="tabpanel" aria-labelledby="tab-league">
+  <div id="league-shared">
   <section class="filters" id="filters" aria-label="Filters">
     <fieldset>
       <legend>Seasons</legend>
@@ -34,7 +35,7 @@
         <option value="all">All teams</option>
       </select>
     </fieldset>
-    <fieldset>
+    <fieldset id="rink-metric">
       <legend>Rink color</legend>
       <div class="choices">
         <label><input type="radio" name="metric" value="sh" checked> Shooting %</label>
@@ -45,7 +46,9 @@
 
   <p id="status" class="status" role="status">Loading shot data…</p>
   <p id="headline" class="headline" hidden></p>
+  </div>
 
+  <div id="view-league" role="tabpanel" aria-labelledby="tab-league">
   <main class="layout" id="results" hidden>
     <section class="rink-panel">
       <div class="panel-head">
@@ -60,48 +63,6 @@
         <span id="legend-low"></span>
         <span class="legend-bar" id="legend-bar"></span>
         <span id="legend-high"></span>
-      </div>
-    </section>
-
-    <section class="tables">
-      <div class="panel-head">
-        <h2>Shot type</h2>
-        <p>Named types are sorted by shooting percentage. Faded rows have fewer than 50 shots, or no recorded type.</p>
-      </div>
-      <div class="table-scroll">
-        <table id="type-table">
-          <thead>
-            <tr>
-              <th>Type</th>
-              <th>Shots</th>
-              <th>Goals</th>
-              <th>Shooting %</th>
-              <th>xG %</th>
-              <th>Goals above xG</th>
-            </tr>
-          </thead>
-          <tbody></tbody>
-        </table>
-      </div>
-
-      <div class="panel-head">
-        <h2>Location</h2>
-        <p>Net front is within 15 feet. The slot is between the dots and inside 35 feet.</p>
-      </div>
-      <div class="table-scroll">
-        <table id="zone-table">
-          <thead>
-            <tr>
-              <th>Zone</th>
-              <th>Shots</th>
-              <th>Goals</th>
-              <th>Shooting %</th>
-              <th>xG %</th>
-              <th>Goals above xG</th>
-            </tr>
-          </thead>
-          <tbody></tbody>
-        </table>
       </div>
     </section>
 
@@ -126,17 +87,65 @@
         </table>
       </div>
     </section>
-
-    <section class="matrix-panel">
-      <div class="panel-head">
-        <h2>Type and location</h2>
-        <p>Each cell is the shooting percentage, with the number of shots underneath.</p>
-      </div>
-      <div class="table-scroll">
-        <table id="matrix"></table>
-      </div>
-    </section>
   </main>
+  </div>
+
+  <div id="view-types" role="tabpanel" aria-labelledby="tab-types" hidden>
+    <main class="layout" id="type-results" hidden>
+      <section class="tables">
+        <div class="panel-head">
+          <h2>Shot type</h2>
+          <p>Named types are sorted by shooting percentage. Faded rows have fewer than 50 shots, or no recorded type.</p>
+        </div>
+        <div class="table-scroll">
+          <table id="type-table">
+            <thead>
+              <tr>
+                <th>Type</th>
+                <th>Shots</th>
+                <th>Goals</th>
+                <th>Shooting %</th>
+                <th>xG %</th>
+                <th>Goals above xG</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="tables">
+        <div class="panel-head">
+          <h2>Location</h2>
+          <p>Net front is within 15 feet. The slot is between the dots and inside 35 feet.</p>
+        </div>
+        <div class="table-scroll">
+          <table id="zone-table">
+            <thead>
+              <tr>
+                <th>Zone</th>
+                <th>Shots</th>
+                <th>Goals</th>
+                <th>Shooting %</th>
+                <th>xG %</th>
+                <th>Goals above xG</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="matrix-panel">
+        <div class="panel-head">
+          <h2>Type and location</h2>
+          <p>Each cell is the shooting percentage, with the number of shots underneath.</p>
+        </div>
+        <div class="table-scroll">
+          <table id="matrix"></table>
+        </div>
+      </section>
+    </main>
   </div>
 
   <div id="view-compare" role="tabpanel" aria-labelledby="tab-compare" hidden>

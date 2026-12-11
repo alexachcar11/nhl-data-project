@@ -22,6 +22,7 @@ const fullTip = document.querySelector("#full-tip");
 const statusEl = document.querySelector("#status");
 const headline = document.querySelector("#headline");
 const results = document.querySelector("#results");
+const typeResults = document.querySelector("#type-results");
 
 document.querySelector("#team").addEventListener("change", (event) => {
   state.team = event.target.value;
@@ -128,11 +129,18 @@ function fillStrengthChoices(container, name, present, onChange) {
 }
 
 function showTab(tabId) {
-  const compare = tabId === "tab-compare";
-  document.querySelector("#tab-league").setAttribute("aria-selected", String(!compare));
-  document.querySelector("#tab-compare").setAttribute("aria-selected", String(compare));
-  document.querySelector("#view-league").hidden = compare;
-  document.querySelector("#view-compare").hidden = !compare;
+  const tabs = ["tab-league", "tab-types", "tab-compare"];
+  const views = {
+    "tab-league": "view-league",
+    "tab-types": "view-types",
+    "tab-compare": "view-compare",
+  };
+  tabs.forEach((id) => {
+    document.querySelector(`#${id}`).setAttribute("aria-selected", String(id === tabId));
+    document.querySelector(`#${views[id]}`).hidden = id !== tabId;
+  });
+  document.querySelector("#league-shared").hidden = tabId === "tab-compare";
+  document.querySelector("#rink-metric").hidden = tabId !== "tab-league";
 }
 
 function choice(name, value, label, checked, onChange) {
@@ -152,6 +160,7 @@ async function load() {
     statusEl.hidden = false;
     statusEl.textContent = "Choose at least one season.";
     results.hidden = true;
+    typeResults.hidden = true;
     headline.hidden = true;
     return;
   }
@@ -168,6 +177,7 @@ async function load() {
     headline.hidden = false;
     headline.textContent = payload.headline;
     results.hidden = false;
+    typeResults.hidden = false;
     syncTeamSelect(payload.by_team);
     fillTeamTable(payload);
     fillTable(document.querySelector("#type-table tbody"), payload.by_type, "label");
@@ -177,6 +187,8 @@ async function load() {
   } catch (error) {
     statusEl.hidden = false;
     statusEl.textContent = error.message;
+    results.hidden = true;
+    typeResults.hidden = true;
   }
 }
 
