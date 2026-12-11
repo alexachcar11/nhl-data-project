@@ -1,8 +1,13 @@
 const state = {
   seasons: new Set(),
+  compareSeasons: new Set(),
   strength: "5v4",
+  compareStrength: "5v4",
   team: "all",
+  teamA: "",
+  teamB: "",
   metric: "sh",
+  compareMetric: "sh",
   teamSort: { key: "sh_pct", direction: "desc" },
   payload: null,
 };
@@ -11,14 +16,27 @@ const X0 = -4;
 const Y_TOP = 46;
 
 const rink = document.querySelector("#rink");
+const fullRink = document.querySelector("#full-rink");
 const tip = document.querySelector("#tip");
+const fullTip = document.querySelector("#full-tip");
 const statusEl = document.querySelector("#status");
 const headline = document.querySelector("#headline");
 const results = document.querySelector("#results");
+const typeResults = document.querySelector("#type-results");
 
 document.querySelector("#team").addEventListener("change", (event) => {
   state.team = event.target.value;
   load();
+});
+
+document.querySelector("#team-a").addEventListener("change", (event) => {
+  state.teamA = event.target.value;
+  loadCompare();
+});
+
+document.querySelector("#team-b").addEventListener("change", (event) => {
+  state.teamB = event.target.value;
+  loadCompare();
 });
 
 document.querySelectorAll("#team-table [data-sort]").forEach((header) => {
@@ -40,12 +58,24 @@ document.querySelectorAll('input[name="metric"]').forEach((input) => {
   });
 });
 
+document.querySelectorAll('input[name="compare-metric"]').forEach((input) => {
+  input.addEventListener("change", () => {
+    state.compareMetric = input.value;
+    if (state.compare) drawFullRink(state.compare);
+  });
+});
+
+document.querySelectorAll(".tab").forEach((tab) => {
+  tab.addEventListener("click", () => showTab(tab.id));
+});
+
 boot();
 
 async function boot() {
   try {
     const meta = await getJson("/api/meta");
     buildFilters(meta);
+    syncCompareSelects(meta.teams || []);
     await load();
   } catch (error) {
     statusEl.textContent = error.message;
@@ -53,27 +83,39 @@ async function boot() {
 }
 
 function buildFilters(meta) {
-  const seasons = document.querySelector("#seasons");
-  const strengths = document.querySelector("#strengths");
-  seasons.replaceChildren();
-  strengths.replaceChildren();
   const present = new Set(meta.strengths.map((row) => row.id));
-
-  meta.seasons.forEach((season) => {
-    state.seasons.add(season.id);
-    seasons.append(choice(
-      "season",
-      String(season.id),
-      `${season.label}`,
-      true,
-      () => {
-        if (state.seasons.has(season.id)) state.seasons.delete(season.id);
-        else state.seasons.add(season.id);
-        load();
-      },
-    ));
+  fillSeasonChoices(document.querySelector("#seasons"), state.seasons, "season", meta.seasons, load);
+  fillSeasonChoices(
+    document.querySelector("#compare-seasons"),
+    state.compareSeasons,
+    "compare-season",
+    meta.seasons,
+    loadCompare,
+  );
+  fillStrengthChoices(document.querySelector("#strengths"), "strength", present, (id) => {
+    state.strength = id;
+    load();
   });
+  fillStrengthChoices(document.querySelector("#compare-strengths"), "compare-strength", present, (id) => {
+    state.compareStrength = id;
+    loadCompare();
+  });
+}
 
+function fillSeasonChoices(container, selected, name, seasons, onChange) {
+  container.replaceChildren();
+  seasons.forEach((season) => {
+    selected.add(season.id);
+    container.append(choice(name, String(season.id), season.label, true, () => {
+      if (selected.has(season.id)) selected.delete(season.id);
+      else selected.add(season.id);
+      onChange();
+    }));
+  });
+}
+
+function fillStrengthChoices(container, name, present, onChange) {
+  container.replaceChildren();
   const options = [
     ["5v4", "5-on-4"],
     ["5v3", "5-on-3"],
@@ -82,19 +124,29 @@ function buildFilters(meta) {
   ];
   options.forEach(([id, label]) => {
     if (id !== "all" && !present.has(id)) return;
-    const count = meta.strengths.find((row) => row.id === id);
-    const text = count ? `${label}` : label;
-    strengths.append(choice("strength", id, text, id === "5v4", () => {
-      state.strength = id;
-      load();
-    }));
+    container.append(choice(name, id, label, id === "5v4", () => onChange(id)));
   });
+}
+
+function showTab(tabId) {
+  const tabs = ["tab-league", "tab-types", "tab-compare"];
+  const views = {
+    "tab-league": "view-league",
+    "tab-types": "view-types",
+    "tab-compare": "view-compare",
+  };
+  tabs.forEach((id) => {
+    document.querySelector(`#${id}`).setAttribute("aria-selected", String(id === tabId));
+    document.querySelector(`#${views[id]}`).hidden = id !== tabId;
+  });
+  document.querySelector("#league-shared").hidden = tabId === "tab-compare";
+  document.querySelector("#rink-metric").hidden = tabId !== "tab-league";
 }
 
 function choice(name, value, label, checked, onChange) {
   const wrap = document.createElement("label");
   const input = document.createElement("input");
-  input.type = name === "strength" ? "radio" : "checkbox";
+  input.type = name.includes("strength") ? "radio" : "checkbox";
   input.name = name;
   input.value = value;
   input.checked = checked;
@@ -108,6 +160,7 @@ async function load() {
     statusEl.hidden = false;
     statusEl.textContent = "Choose at least one season.";
     results.hidden = true;
+    typeResults.hidden = true;
     headline.hidden = true;
     return;
   }
@@ -124,6 +177,7 @@ async function load() {
     headline.hidden = false;
     headline.textContent = payload.headline;
     results.hidden = false;
+    typeResults.hidden = false;
     syncTeamSelect(payload.by_team);
     fillTeamTable(payload);
     fillTable(document.querySelector("#type-table tbody"), payload.by_type, "label");
@@ -133,6 +187,8 @@ async function load() {
   } catch (error) {
     statusEl.hidden = false;
     statusEl.textContent = error.message;
+    results.hidden = true;
+    typeResults.hidden = true;
   }
 }
 
@@ -154,6 +210,73 @@ function syncTeamSelect(teams) {
   const known = previous === "all" || names.some((team) => team.id === previous);
   state.team = known ? previous : "all";
   select.value = state.team;
+}
+
+function syncCompareSelects(teams) {
+  const names = teams
+    .map((row) => ({ id: row.id || row.key, label: row.label }))
+    .sort((a, b) => a.label.localeCompare(b.label));
+  for (const [id, key] of [["#team-a", "teamA"], ["#team-b", "teamB"]]) {
+    const select = document.querySelector(id);
+    const previous = state[key];
+    select.replaceChildren(new Option("Choose a team", ""));
+    names.forEach((team) => select.append(new Option(team.label, team.id)));
+    state[key] = names.some((team) => team.id === previous) ? previous : "";
+    select.value = state[key];
+  }
+}
+
+let compareRequest = 0;
+
+async function loadCompare() {
+  const request = ++compareRequest;
+  const note = document.querySelector("#compare-note");
+  const summary = document.querySelector("#compare-summary");
+  const status = document.querySelector("#compare-status");
+  if (state.compareSeasons.size === 0) {
+    state.compare = null;
+    status.hidden = false;
+    status.textContent = "Choose at least one season.";
+    note.textContent = "";
+    summary.textContent = "";
+    fullRink.replaceChildren();
+    return;
+  }
+  if (!state.teamA || !state.teamB) {
+    state.compare = null;
+    status.hidden = true;
+    note.textContent = "Pick a club for each net.";
+    summary.textContent = "";
+    fullRink.replaceChildren();
+    document.querySelector("#full-legend-low").textContent = "";
+    document.querySelector("#full-legend-high").textContent = "";
+    return;
+  }
+  if (state.teamA === state.teamB) {
+    state.compare = null;
+    status.hidden = true;
+    note.textContent = "Pick two different clubs.";
+    summary.textContent = "";
+    fullRink.replaceChildren();
+    return;
+  }
+  const seasons = [...state.compareSeasons].sort((a, b) => a - b).join(",");
+  status.hidden = false;
+  status.textContent = "Updating the full rink…";
+  note.textContent = "";
+  try {
+    const payload = await getJson(
+      `/api/compare?seasons=${seasons}&strength=${state.compareStrength}&team_a=${encodeURIComponent(state.teamA)}&team_b=${encodeURIComponent(state.teamB)}`,
+    );
+    if (request !== compareRequest) return;
+    status.hidden = true;
+    state.compare = payload;
+    drawFullRink(payload);
+  } catch (error) {
+    if (request !== compareRequest) return;
+    status.hidden = false;
+    status.textContent = error.message;
+  }
 }
 
 function fillTeamTable(payload) {
@@ -265,18 +388,32 @@ function fillMatrix(payload) {
   table.replaceChildren(thead, tbody);
 }
 
+function relativeMinHex(totalShots, leagueFloor) {
+  const floor = leagueFloor || 30;
+  const leagueRef = 20000;
+  if (!totalShots) return floor;
+  return Math.max(3, Math.round(floor * Math.min(1, totalShots / leagueRef)));
+}
+
 function drawRink(payload) {
   const metric = state.metric;
-  const values = payload.hexes
+  const totalShots = payload.overall?.attempts || 0;
+  const minHex = relativeMinHex(totalShots, payload.min_hex);
+  const hexes = (payload.hexes || []).filter((hex) => hex.attempts >= minHex);
+  const maxAttempts = hexes.reduce((high, hex) => Math.max(high, hex.attempts), 0) || 1;
+  const values = hexes
     .map((hex) => (metric === "xg" ? hex.mean_xg : hex.sh_pct))
     .filter((value) => value != null);
   const low = values.length ? Math.min(...values) : 0;
   const high = values.length ? Math.max(...values) : 1;
   document.querySelector("#legend-low").textContent = formatPct(low);
   document.querySelector("#legend-high").textContent = formatPct(high);
+  const volumeNote = totalShots
+    ? ` Opacity follows each hex’s share of these ${formatInt(totalShots)} shots.`
+    : "";
   document.querySelector("#rink-note").textContent = metric === "xg"
-    ? `Hexes with at least ${payload.min_hex} shots, colored by mean expected goal probability.`
-    : `Hexes with at least ${payload.min_hex} shots, colored by goals divided by unblocked shots.`;
+    ? `Hexes with at least ${minHex} shots for this view, colored by mean expected goal probability.${volumeNote}`
+    : `Hexes with at least ${minHex} shots for this view, colored by goals divided by unblocked shots.${volumeNote}`;
 
   rink.replaceChildren();
   rink.append(path(
@@ -295,13 +432,16 @@ function drawRink(payload) {
   rink.append(defs);
   const clipped = document.createElementNS("http://www.w3.org/2000/svg", "g");
   clipped.setAttribute("clip-path", "url(#ice-clip)");
-  payload.hexes.forEach((hex) => {
+  hexes.forEach((hex) => {
     const value = metric === "xg" ? hex.mean_xg : hex.sh_pct;
     if (value == null) return;
+    const share = hex.attempts / (totalShots || maxAttempts);
+    const peak = hex.attempts / maxAttempts;
     const polygon = document.createElementNS("http://www.w3.org/2000/svg", "polygon");
     polygon.setAttribute("points", hex.corners.map(([x, y]) => `${fx(x)},${fy(y)}`).join(" "));
     polygon.setAttribute("fill", mixColor(value, low, high));
-    polygon.setAttribute("fill-opacity", "0.88");
+    polygon.setAttribute("fill-opacity", String(0.22 + 0.7 * peak));
+    polygon.dataset.share = String(share);
     polygon.setAttribute("stroke", "rgba(255,255,255,0.35)");
     polygon.setAttribute("stroke-width", "0.2");
     polygon.addEventListener("mouseenter", (event) => showTip(event, hex, metric));
@@ -359,6 +499,176 @@ function iceMarkings() {
   return group;
 }
 
+const RINK_PAD = 5;
+
+function rinkPoint(x, y) {
+  return [RINK_PAD + (x + 100), RINK_PAD + (42.5 - y)];
+}
+
+function fullIcePath() {
+  const r = 28;
+  const x0 = RINK_PAD;
+  const y0 = RINK_PAD;
+  const x1 = RINK_PAD + 200;
+  const y1 = RINK_PAD + 85;
+  return `M ${x0 + r} ${y0} H ${x1 - r} A ${r} ${r} 0 0 1 ${x1} ${y0 + r} V ${y1 - r} A ${r} ${r} 0 0 1 ${x1 - r} ${y1} H ${x0 + r} A ${r} ${r} 0 0 1 ${x0} ${y1 - r} V ${y0 + r} A ${r} ${r} 0 0 1 ${x0 + r} ${y0} Z`;
+}
+
+function drawFullRink(payload) {
+  const metric = state.compareMetric;
+  const prepared = payload.teams.map((side) => {
+    const minHex = relativeMinHex(side.overall.attempts, payload.min_hex);
+    const hexes = (side.hexes || [])
+      .filter((hex) => hex.attempts >= minHex)
+      .map((hex) => ({
+        ...hex,
+        corners: hex.corners.map(([x, y]) => (side.side === "left" ? [-x, -y] : [x, y])),
+        minHex,
+      }));
+    return { ...side, hexes, minHex };
+  });
+  const hexes = prepared.flatMap((side) => side.hexes);
+  const maxAttempts = hexes.reduce((high, hex) => Math.max(high, hex.attempts), 0) || 1;
+  const values = hexes
+    .map((hex) => (metric === "xg" ? hex.mean_xg : hex.sh_pct))
+    .filter((value) => value != null);
+  const low = values.length ? Math.min(...values) : 0;
+  const high = values.length ? Math.max(...values) : 1;
+  document.querySelector("#full-legend-low").textContent = formatPct(low);
+  document.querySelector("#full-legend-high").textContent = formatPct(high);
+  const metricName = metric === "xg" ? "mean expected goal probability" : "shooting percentage";
+  document.querySelector("#compare-note").textContent = prepared
+    .map((side) => `${side.label} needs ${side.minHex} shots in a hex`)
+    .join(" · ") + `. Shared color is ${metricName}.`;
+  document.querySelector("#compare-summary").textContent = prepared
+    .map((side) => {
+      const rate = metric === "xg" ? side.overall.mean_xg : side.overall.sh_pct;
+      const name = metric === "xg" ? "xG" : "shooting";
+      return `${side.label}: ${formatPct(rate)} ${name} on ${formatInt(side.overall.attempts)} shots`;
+    })
+    .join("  ·  ");
+
+  fullRink.replaceChildren();
+  const ice = path(fullIcePath());
+  ice.setAttribute("fill", "#f7fbfe");
+  ice.setAttribute("stroke", "none");
+  fullRink.append(ice);
+  const clip = document.createElementNS("http://www.w3.org/2000/svg", "clipPath");
+  clip.id = "full-ice-clip";
+  clip.append(path(fullIcePath()));
+  const defs = document.createElementNS("http://www.w3.org/2000/svg", "defs");
+  defs.append(clip);
+  fullRink.append(defs);
+  const clipped = document.createElementNS("http://www.w3.org/2000/svg", "g");
+  clipped.setAttribute("clip-path", "url(#full-ice-clip)");
+  prepared.forEach((side) => {
+    const total = side.overall.attempts || 1;
+    side.hexes.forEach((hex) => {
+      const value = metric === "xg" ? hex.mean_xg : hex.sh_pct;
+      if (value == null) return;
+      const peak = hex.attempts / maxAttempts;
+      const polygon = document.createElementNS("http://www.w3.org/2000/svg", "polygon");
+      polygon.setAttribute("points", hex.corners.map(([x, y]) => {
+        const [px, py] = rinkPoint(x, y);
+        return `${px},${py}`;
+      }).join(" "));
+      polygon.setAttribute("fill", mixColor(value, low, high));
+      polygon.setAttribute("fill-opacity", String(0.22 + 0.7 * peak));
+      polygon.setAttribute("stroke", "rgba(255,255,255,0.35)");
+      polygon.setAttribute("stroke-width", "0.25");
+      polygon.addEventListener("mouseenter", (event) => showFullTip(event, side, hex, metric, total));
+      polygon.addEventListener("mousemove", (event) => moveTipOn(event, fullTip));
+      polygon.addEventListener("mouseleave", () => { fullTip.hidden = true; });
+      clipped.append(polygon);
+    });
+  });
+  fullRink.append(clipped);
+  fullRink.append(fullIceMarkings());
+}
+
+function fullIceMarkings() {
+  const group = document.createElementNS("http://www.w3.org/2000/svg", "g");
+  group.setAttribute("fill", "none");
+  group.setAttribute("stroke-linecap", "square");
+  const board = path(fullIcePath());
+  board.setAttribute("stroke", "#1b2430");
+  board.setAttribute("stroke-width", "0.7");
+  group.append(board);
+  const across = (x, color, width) => {
+    const [x1, y1] = rinkPoint(x, 42.5);
+    const [, y2] = rinkPoint(x, -42.5);
+    group.append(line(x1, y1, x1, y2, color, width));
+  };
+  across(0, "#9d1c2b", 0.7);
+  across(25, "#1d4e89", 0.9);
+  across(-25, "#1d4e89", 0.9);
+  across(89, "#9d1c2b", 0.4);
+  across(-89, "#9d1c2b", 0.4);
+  const center = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+  const [cx, cy] = rinkPoint(0, 0);
+  center.setAttribute("cx", cx);
+  center.setAttribute("cy", cy);
+  center.setAttribute("r", "15");
+  center.setAttribute("stroke", "#1d4e89");
+  center.setAttribute("stroke-width", "0.35");
+  group.append(center);
+  [69, -69].forEach((x) => {
+    [22, -22].forEach((y) => {
+      const [fx0, fy0] = rinkPoint(x, y);
+      const circle = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+      circle.setAttribute("cx", fx0);
+      circle.setAttribute("cy", fy0);
+      circle.setAttribute("r", "15");
+      circle.setAttribute("stroke", "#9d1c2b");
+      circle.setAttribute("stroke-width", "0.3");
+      group.append(circle);
+      const dot = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+      dot.setAttribute("cx", fx0);
+      dot.setAttribute("cy", fy0);
+      dot.setAttribute("r", "0.6");
+      dot.setAttribute("fill", "#9d1c2b");
+      group.append(dot);
+    });
+  });
+  [1, -1].forEach((sign) => {
+    const goalX = 89 * sign;
+    const [topX, topY] = rinkPoint(goalX, 6);
+    const [, botY] = rinkPoint(goalX, -6);
+    const crease = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    const sweep = sign > 0 ? 0 : 1;
+    crease.setAttribute("d", `M ${topX} ${topY} A 6 6 0 0 ${sweep} ${topX} ${botY}`);
+    crease.setAttribute("stroke", "#9d1c2b");
+    crease.setAttribute("stroke-width", "0.3");
+    group.append(crease);
+    const [netX, netY] = rinkPoint(sign > 0 ? goalX : goalX - 4, 3);
+    const net = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+    net.setAttribute("x", netX);
+    net.setAttribute("y", netY);
+    net.setAttribute("width", "4");
+    net.setAttribute("height", "6");
+    net.setAttribute("fill", "rgba(157,28,43,0.08)");
+    net.setAttribute("stroke", "#9d1c2b");
+    net.setAttribute("stroke-width", "0.35");
+    group.append(net);
+  });
+  return group;
+}
+
+function showFullTip(event, side, hex, metric, total) {
+  const rate = metric === "xg" ? hex.mean_xg : hex.sh_pct;
+  const name = metric === "xg" ? "expected" : "shooting";
+  fullTip.hidden = false;
+  const share = total ? ` · ${(100 * hex.attempts / total).toFixed(1)}% of ${side.label}` : "";
+  fullTip.textContent = `${side.label} · ${formatPct(rate)} ${name} · ${formatInt(hex.goals)} goals on ${formatInt(hex.attempts)} shots${share}`;
+  moveTipOn(event, fullTip);
+}
+
+function moveTipOn(event, node) {
+  const wrap = node.parentElement.getBoundingClientRect();
+  node.style.left = `${event.clientX - wrap.left + 12}px`;
+  node.style.top = `${event.clientY - wrap.top + 12}px`;
+}
+
 function path(d) {
   const node = document.createElementNS("http://www.w3.org/2000/svg", "path");
   node.setAttribute("d", d);
@@ -380,14 +690,14 @@ function showTip(event, hex, metric) {
   const rate = metric === "xg" ? hex.mean_xg : hex.sh_pct;
   const name = metric === "xg" ? "expected" : "shooting";
   tip.hidden = false;
-  tip.textContent = `${formatPct(rate)} ${name} · ${formatInt(hex.goals)} goals on ${formatInt(hex.attempts)} shots`;
+  const total = state.payload?.overall?.attempts;
+  const share = total ? ` · ${(100 * hex.attempts / total).toFixed(1)}% of this view` : "";
+  tip.textContent = `${formatPct(rate)} ${name} · ${formatInt(hex.goals)} goals on ${formatInt(hex.attempts)} shots${share}`;
   moveTip(event);
 }
 
 function moveTip(event) {
-  const wrap = tip.parentElement.getBoundingClientRect();
-  tip.style.left = `${event.clientX - wrap.left + 12}px`;
-  tip.style.top = `${event.clientY - wrap.top + 12}px`;
+  moveTipOn(event, tip);
 }
 
 function fx(x) { return x - X0; }
