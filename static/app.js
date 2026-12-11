@@ -9,7 +9,9 @@ const state = {
   metric: "sh",
   compareMetric: "sh",
   teamSort: { key: "sh_pct", direction: "desc" },
+  playerSort: { key: "gax", direction: "desc" },
   payload: null,
+  players: null,
 };
 
 const X0 = -4;
@@ -23,6 +25,8 @@ const statusEl = document.querySelector("#status");
 const headline = document.querySelector("#headline");
 const results = document.querySelector("#results");
 const typeResults = document.querySelector("#type-results");
+const playerResults = document.querySelector("#player-results");
+const playerHeadline = document.querySelector("#player-headline");
 
 document.querySelector("#team").addEventListener("change", (event) => {
   state.team = event.target.value;
@@ -48,6 +52,18 @@ document.querySelectorAll("#team-table [data-sort]").forEach((header) => {
       state.teamSort = { key, direction: key === "label" ? "asc" : "desc" };
     }
     if (state.payload) fillTeamTable(state.payload);
+  });
+});
+
+document.querySelectorAll("#player-table [data-sort]").forEach((header) => {
+  header.addEventListener("click", () => {
+    const key = header.dataset.sort;
+    if (state.playerSort.key === key) {
+      state.playerSort.direction = state.playerSort.direction === "asc" ? "desc" : "asc";
+    } else {
+      state.playerSort = { key, direction: key === "label" || key === "team_label" ? "asc" : "desc" };
+    }
+    if (state.players) fillPlayerTable(state.players);
   });
 });
 
@@ -129,10 +145,11 @@ function fillStrengthChoices(container, name, present, onChange) {
 }
 
 function showTab(tabId) {
-  const tabs = ["tab-league", "tab-types", "tab-compare"];
+  const tabs = ["tab-league", "tab-types", "tab-players", "tab-compare"];
   const views = {
     "tab-league": "view-league",
     "tab-types": "view-types",
+    "tab-players": "view-players",
     "tab-compare": "view-compare",
   };
   tabs.forEach((id) => {
@@ -141,6 +158,7 @@ function showTab(tabId) {
   });
   document.querySelector("#league-shared").hidden = tabId === "tab-compare";
   document.querySelector("#rink-metric").hidden = tabId !== "tab-league";
+  headline.hidden = tabId === "tab-players" || tabId === "tab-compare" || !state.payload;
 }
 
 function choice(name, value, label, checked, onChange) {
@@ -161,7 +179,9 @@ async function load() {
     statusEl.textContent = "Choose at least one season.";
     results.hidden = true;
     typeResults.hidden = true;
+    playerResults.hidden = true;
     headline.hidden = true;
+    playerHeadline.hidden = true;
     return;
   }
   statusEl.hidden = false;
@@ -169,17 +189,30 @@ async function load() {
   const seasons = [...state.seasons].sort((a, b) => a - b).join(",");
   try {
     const team = encodeURIComponent(state.team);
-    const payload = await getJson(
-      `/api/summary?seasons=${seasons}&strength=${state.strength}&team=${team}`,
-    );
+    const query = `seasons=${seasons}&strength=${state.strength}&team=${team}`;
+    const [payload, playerPayload] = await Promise.all([
+      getJson(`/api/summary?${query}`),
+      getJson(`/api/players?${query}`),
+    ]);
     state.payload = payload;
+    state.players = playerPayload;
     statusEl.hidden = true;
-    headline.hidden = false;
+    const onPlayers = document.querySelector("#tab-players").getAttribute("aria-selected") === "true";
+    headline.hidden = onPlayers;
     headline.textContent = payload.headline;
     results.hidden = false;
     typeResults.hidden = false;
+    playerResults.hidden = false;
+    playerHeadline.hidden = false;
+    playerHeadline.textContent = playerPayload.headline;
+    const prior = playerPayload.prior_label
+      ? ` Change is versus ${playerPayload.prior_label} at the same strength.`
+      : " No earlier seasons are available for a change column.";
+    document.querySelector("#player-note").textContent =
+      `${playerPayload.season_label} unblocked power-play shots.${prior} Faded rows have fewer than ${playerPayload.min_attempts} shots. A change needs ${playerPayload.min_prior} prior shots.`;
     syncTeamSelect(payload.by_team);
     fillTeamTable(payload);
+    fillPlayerTable(playerPayload);
     fillTable(document.querySelector("#type-table tbody"), payload.by_type, "label");
     fillTable(document.querySelector("#zone-table tbody"), payload.by_zone, "label");
     fillMatrix(payload);
@@ -189,6 +222,8 @@ async function load() {
     statusEl.textContent = error.message;
     results.hidden = true;
     typeResults.hidden = true;
+    playerResults.hidden = true;
+    playerHeadline.hidden = true;
   }
 }
 
@@ -320,14 +355,55 @@ function fillTeamTable(payload) {
 }
 
 function compareTeams(a, b) {
-  const { key, direction } = state.teamSort;
-  const factor = direction === "asc" ? 1 : -1;
-  const left = a[key];
-  const right = b[key];
+  return compareRows(a, b, state.teamSort);
+}
+
+function fillPlayerTable(payload) {
+  const headers = document.querySelectorAll("#player-table [data-sort]");
+  headers.forEach((header) => {
+    header.closest("th").setAttribute(
+      "aria-sort",
+      header.dataset.sort === state.playerSort.key
+        ? (state.playerSort.direction === "asc" ? "ascending" : "descending")
+        : "none",
+    );
+  });
+  const rows = payload.by_player.slice().sort((a, b) => compareRows(a, b, state.playerSort));
+  const body = document.querySelector("#player-table tbody");
+  body.replaceChildren();
+  rows.forEach((row) => {
+    const tr = document.createElement("tr");
+    if (!row.qualified) tr.classList.add("thin");
+    tr.append(
+      cell(row.label),
+      cell(row.team_label),
+      cell(formatInt(row.attempts)),
+      cell(formatInt(row.goals)),
+      cell(formatPct(row.sh_pct)),
+      cell(formatPct(row.mean_xg)),
+      cell(formatSigned(row.gax)),
+      deltaCell(row.sh_pct_delta, true),
+      deltaCell(row.gax_rate_delta == null ? null : row.gax_rate_delta * 100, false),
+    );
+    body.append(tr);
+  });
+}
+
+function compareRows(a, b, sort) {
+  const factor = sort.direction === "asc" ? 1 : -1;
+  const left = a[sort.key];
+  const right = b[sort.key];
   if (typeof left === "string" || typeof right === "string") {
-    return factor * String(left).localeCompare(String(right));
+    return factor * String(left ?? "").localeCompare(String(right ?? ""));
   }
   return factor * ((left ?? -Infinity) - (right ?? -Infinity));
+}
+
+function deltaCell(value, percent) {
+  const td = cell(percent ? formatPctPoints(value) : formatSigned(value));
+  if (value > 0) td.classList.add("delta-up");
+  if (value < 0) td.classList.add("delta-down");
+  return td;
 }
 
 function fillTable(body, rows, labelKey) {
@@ -742,4 +818,11 @@ function formatSigned(value) {
   if (value == null) return "—";
   const rounded = value.toFixed(1);
   return value > 0 ? `+${rounded}` : rounded;
+}
+
+function formatPctPoints(value) {
+  if (value == null) return "—";
+  const points = value * 100;
+  const rounded = points.toFixed(1);
+  return points > 0 ? `+${rounded}` : rounded;
 }

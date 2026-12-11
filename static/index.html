@@ -16,6 +16,7 @@
   <nav class="tabs" role="tablist" aria-label="Views">
     <button type="button" class="tab" id="tab-league" role="tab" aria-selected="true" aria-controls="view-league">League</button>
     <button type="button" class="tab" id="tab-types" role="tab" aria-selected="false" aria-controls="view-types">Shot Data</button>
+    <button type="button" class="tab" id="tab-players" role="tab" aria-selected="false" aria-controls="view-players">Players</button>
     <button type="button" class="tab" id="tab-compare" role="tab" aria-selected="false" aria-controls="view-compare">Compare teams</button>
   </nav>
 
@@ -146,6 +147,34 @@
         </div>
       </section>
     </main>
+  </div>
+
+  <div id="view-players" role="tabpanel" aria-labelledby="tab-players" hidden>
+    <p id="player-headline" class="headline" hidden></p>
+    <section class="player-panel" id="player-results" hidden>
+      <div class="panel-head">
+        <h2>Shooters</h2>
+        <p id="player-note">Current-season unblocked power-play shots. Change columns compare that year with earlier seasons in the same strength. Faded rows have fewer than 20 shots. A change needs 30 prior shots.</p>
+      </div>
+      <div class="table-scroll">
+        <table id="player-table">
+          <thead>
+            <tr>
+              <th aria-sort="none"><button type="button" class="linkish" data-sort="label">Player</button></th>
+              <th aria-sort="none"><button type="button" class="linkish" data-sort="team_label">Team</button></th>
+              <th aria-sort="none"><button type="button" class="linkish" data-sort="attempts">Shots</button></th>
+              <th aria-sort="none"><button type="button" class="linkish" data-sort="goals">Goals</button></th>
+              <th aria-sort="none"><button type="button" class="linkish" data-sort="sh_pct">Shooting %</button></th>
+              <th aria-sort="none"><button type="button" class="linkish" data-sort="mean_xg">xG %</button></th>
+              <th aria-sort="descending"><button type="button" class="linkish" data-sort="gax">Goals above xG</button></th>
+              <th aria-sort="none"><button type="button" class="linkish" data-sort="sh_pct_delta">Δ shooting %</button></th>
+              <th aria-sort="none"><button type="button" class="linkish" data-sort="gax_rate_delta">Δ GAx / 100</button></th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </section>
   </div>
 
   <div id="view-compare" role="tabpanel" aria-labelledby="tab-compare" hidden>
