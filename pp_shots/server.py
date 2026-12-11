@@ -2,8 +2,10 @@
 
 Run from the project folder:
 
-    python -m pp_shots.ingest
     python -m pp_shots.server
+
+The server resolves the current NHL season, then loads or refreshes
+MoneyPuck shot files before serving the page.
 """
 
 from __future__ import annotations
@@ -13,8 +15,9 @@ import sqlite3
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from pp_shots.analyze import DB_PATH, connect, meta, summary
-from pp_shots.ingest import DEFAULT_SEASONS
+from pp_shots.analyze import DB_PATH, compare, connect, meta, summary
+from pp_shots.catalog import default_seasons
+from pp_shots.ingest import ensure_data
 
 ROOT = DB_PATH.parent.parent
 STATIC = ROOT / "static"
@@ -30,6 +33,9 @@ class AppHandler(BaseHTTPRequestHandler):
             return
         if parsed.path == "/api/summary":
             self._summary(parse_qs(parsed.query))
+            return
+        if parsed.path == "/api/compare":
+            self._compare(parse_qs(parsed.query))
             return
         if parsed.path in {"/", "/index.html"}:
             self._file(STATIC / "index.html", "text/html; charset=utf-8")
@@ -64,7 +70,7 @@ class AppHandler(BaseHTTPRequestHandler):
             connection.close()
 
     def _summary(self, query: dict[str, list[str]]) -> None:
-        raw_seasons = query.get("seasons", [",".join(str(season) for season in DEFAULT_SEASONS)])[0]
+        raw_seasons = query.get("seasons", [",".join(str(season) for season in default_seasons())])[0]
         strength = query.get("strength", ["5v4"])[0]
         team = query.get("team", ["all"])[0].strip().upper() or "ALL"
         if team == "ALL":
@@ -72,6 +78,22 @@ class AppHandler(BaseHTTPRequestHandler):
         try:
             seasons = [int(part) for part in raw_seasons.split(",") if part]
             payload = summary(seasons, strength, team)
+        except FileNotFoundError as error:
+            self._json({"error": str(error)}, status=503)
+            return
+        except (ValueError, sqlite3.Error) as error:
+            self._json({"error": str(error)}, status=400)
+            return
+        self._json(payload)
+
+    def _compare(self, query: dict[str, list[str]]) -> None:
+        raw_seasons = query.get("seasons", [",".join(str(season) for season in default_seasons())])[0]
+        strength = query.get("strength", ["5v4"])[0]
+        team_a = query.get("team_a", [""])[0].strip().upper()
+        team_b = query.get("team_b", [""])[0].strip().upper()
+        try:
+            seasons = [int(part) for part in raw_seasons.split(",") if part]
+            payload = compare(seasons, strength, team_a, team_b)
         except FileNotFoundError as error:
             self._json({"error": str(error)}, status=503)
             return
@@ -101,6 +123,7 @@ class AppHandler(BaseHTTPRequestHandler):
 
 
 def main() -> None:
+    ensure_data()
     server = ThreadingHTTPServer((HOST, PORT), AppHandler)
     print(f"Power-play shots: http://{HOST}:{PORT}")
     server.serve_forever()

@@ -1,7 +1,7 @@
 """Download MoneyPuck shot files and store the columns this study needs.
 
-Completed seasons are kept after the first download. The newest season is
-fetched again on every run, because MoneyPuck updates it nightly.
+Completed seasons stay on disk after the first download. The current season is
+checked against MoneyPuck's nightly file and reloaded when that file is newer.
 
 Shot data courtesy of MoneyPuck.com. Free for non-commercial use; credit them
 wherever the numbers are shown.
@@ -14,25 +14,16 @@ import io
 import sqlite3
 import sys
 import zipfile
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.request import Request, urlopen
 
+from pp_shots.catalog import USER_AGENT, current_season_start, default_seasons, first_available_url, remote_modified
 from pp_shots.zones import power_play_strength, zone_for
 
 ROOT = Path(__file__).resolve().parent.parent
 RAW_DIR = ROOT / "data" / "raw"
 DB_PATH = ROOT / "data" / "shots.sqlite"
-
-# MoneyPuck's `season` column is the year the season starts.
-# 2023–24, 2024–25, and 2025–26 are complete. 2026–27 is in progress.
-DEFAULT_SEASONS = (2023, 2024, 2025, 2026)
-
-SOURCES = {
-    2023: "https://peter-tanner.com/moneypuck/downloads/shots_2023.zip",
-    2024: "https://peter-tanner.com/moneypuck/downloads/shots_2024.zip",
-    2025: "https://peter-tanner.com/moneypuck/downloads/shots_2025.zip",
-    2026: "https://moneypuck.com/moneypuck/playerData/shots/shots_2026.zip",
-}
 
 COLUMN_CANDIDATES = {
     "season": ("season",),
@@ -79,17 +70,41 @@ INSERT INTO shots (
     is_power_play, strength, zone, shooting_skaters, defending_skaters
 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 """
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS shots (
+    season INTEGER NOT NULL,
+    game_id INTEGER,
+    team_code TEXT,
+    goal INTEGER NOT NULL,
+    shot_type TEXT NOT NULL,
+    x REAL NOT NULL,
+    y REAL NOT NULL,
+    xg REAL,
+    is_power_play INTEGER NOT NULL,
+    strength TEXT,
+    zone TEXT NOT NULL,
+    shooting_skaters INTEGER,
+    defending_skaters INTEGER
+);
+CREATE TABLE IF NOT EXISTS ingest_meta (
+    season INTEGER PRIMARY KEY,
+    source_url TEXT,
+    loaded_at TEXT NOT NULL,
+    remote_modified TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_pp ON shots (is_power_play, season, strength, team_code);
+"""
 
 
-def download(season: int, refresh: bool) -> Path:
+def download(season: int, refresh: bool) -> tuple[Path, str]:
     RAW_DIR.mkdir(parents=True, exist_ok=True)
     destination = RAW_DIR / f"shots_{season}.zip"
+    url = first_available_url(season)
     if destination.exists() and not refresh:
         print(f"{season}: using {destination.name}")
-        return destination
-    url = SOURCES[season]
+        return destination, url
     print(f"{season}: downloading {url}")
-    request = Request(url, headers={"User-Agent": "pp-shot-study/1.0 (non-commercial)"})
+    request = Request(url, headers={"User-Agent": USER_AGENT})
     temporary = destination.with_suffix(".zip.partial")
     with urlopen(request, timeout=180) as response, temporary.open("wb") as handle:
         while True:
@@ -99,7 +114,7 @@ def download(season: int, refresh: bool) -> Path:
             handle.write(chunk)
     temporary.replace(destination)
     print(f"{season}: saved {destination.name} ({destination.stat().st_size / 1_000_000:.1f} MB)")
-    return destination
+    return destination, url
 
 
 def resolve_columns(fieldnames: list[str]) -> dict[str, str]:
@@ -112,7 +127,7 @@ def resolve_columns(fieldnames: list[str]) -> dict[str, str]:
                 break
     missing = [key for key in REQUIRED if key not in resolved]
     if missing:
-        raise SystemExit(f"Shot file is missing columns for: {', '.join(missing)}")
+        raise RuntimeError(f"Shot file is missing columns for: {', '.join(missing)}")
     return resolved
 
 
@@ -158,12 +173,12 @@ def load_zip(connection: sqlite3.Connection, path: Path) -> tuple[int, int]:
     with zipfile.ZipFile(path) as archive:
         names = [name for name in archive.namelist() if name.lower().endswith(".csv")]
         if not names:
-            raise SystemExit(f"{path.name} does not contain a CSV")
+            raise RuntimeError(f"{path.name} does not contain a CSV")
         with archive.open(names[0]) as raw:
             text = io.TextIOWrapper(raw, encoding="utf-8-sig", newline="")
             reader = csv.DictReader(text)
             if reader.fieldnames is None:
-                raise SystemExit(f"{path.name} has no header")
+                raise RuntimeError(f"{path.name} has no header")
             columns = resolve_columns(list(reader.fieldnames))
             batch: list[tuple] = []
             for row in reader:
@@ -217,75 +232,104 @@ def load_zip(connection: sqlite3.Connection, path: Path) -> tuple[int, int]:
     return kept, power_plays
 
 
-def create_database() -> sqlite3.Connection:
+def connect_db() -> sqlite3.Connection:
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    for extra in ("", "-wal", "-shm"):
-        leftover = Path(str(DB_PATH) + extra)
-        if leftover.exists():
-            leftover.unlink()
     connection = sqlite3.connect(DB_PATH)
     connection.execute("PRAGMA journal_mode = WAL")
     connection.execute("PRAGMA synchronous = NORMAL")
-    connection.execute(
-        """
-        CREATE TABLE shots (
-            season INTEGER NOT NULL,
-            game_id INTEGER,
-            team_code TEXT,
-            goal INTEGER NOT NULL,
-            shot_type TEXT NOT NULL,
-            x REAL NOT NULL,
-            y REAL NOT NULL,
-            xg REAL,
-            is_power_play INTEGER NOT NULL,
-            strength TEXT,
-            zone TEXT NOT NULL,
-            shooting_skaters INTEGER,
-            defending_skaters INTEGER
-        )
-        """
-    )
+    connection.executescript(SCHEMA)
     return connection
 
 
-def ingest(seasons: tuple[int, ...] = DEFAULT_SEASONS) -> None:
-    newest = max(seasons)
-    paths = [download(season, refresh=season == newest) for season in seasons]
-    connection = create_database()
+def season_loaded(connection: sqlite3.Connection, season: int) -> bool:
+    row = connection.execute(
+        "SELECT COUNT(*) FROM shots WHERE season = ?",
+        (season,),
+    ).fetchone()
+    return bool(row and row[0])
+
+
+def stored_remote_modified(connection: sqlite3.Connection, season: int) -> str | None:
+    row = connection.execute(
+        "SELECT remote_modified FROM ingest_meta WHERE season = ?",
+        (season,),
+    ).fetchone()
+    return row[0] if row else None
+
+
+def should_refresh_current(connection: sqlite3.Connection, season: int, url: str) -> bool:
+    if not season_loaded(connection, season):
+        return True
+    remote = remote_modified(url)
+    stored = stored_remote_modified(connection, season)
+    if remote is None:
+        zip_path = RAW_DIR / f"shots_{season}.zip"
+        if not zip_path.exists():
+            return True
+        age = datetime.now(timezone.utc).timestamp() - zip_path.stat().st_mtime
+        return age > 12 * 3600
+    stamp = remote.strftime("%Y-%m-%dT%H:%M:%SZ")
+    return stored != stamp
+
+
+def load_season(connection: sqlite3.Connection, season: int, refresh: bool) -> None:
+    path, url = download(season, refresh=refresh)
+    connection.execute("DELETE FROM shots WHERE season = ?", (season,))
+    kept, power_plays = load_zip(connection, path)
+    remote = remote_modified(url)
+    connection.execute(
+        """
+        INSERT INTO ingest_meta (season, source_url, loaded_at, remote_modified)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT(season) DO UPDATE SET
+            source_url = excluded.source_url,
+            loaded_at = excluded.loaded_at,
+            remote_modified = excluded.remote_modified
+        """,
+        (
+            season,
+            url,
+            datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            remote.strftime("%Y-%m-%dT%H:%M:%SZ") if remote else None,
+        ),
+    )
+    connection.commit()
+    print(f"{path.name}: {kept:,} regular-season shots, {power_plays:,} power-play shots")
+
+
+def ensure_data(seasons: tuple[int, ...] | None = None) -> tuple[int, ...]:
+    requested = seasons or default_seasons()
+    current = current_season_start()
+    print(f"NHL season start year: {current}. Loading {requested[0]}–{requested[-1]}.")
+    connection = connect_db()
     try:
-        for path in paths:
-            kept, power_plays = load_zip(connection, path)
-            connection.commit()
-            print(f"{path.name}: {kept:,} regular-season shots, {power_plays:,} power-play shots")
-        connection.execute(
-            "CREATE INDEX idx_pp ON shots (is_power_play, season, strength, team_code)"
-        )
-        connection.commit()
-        print("power-play shots by strength:")
-        for strength, count, scoring in connection.execute(
-            """
-            SELECT strength, COUNT(*), ROUND(AVG(goal), 3)
-            FROM shots
-            WHERE is_power_play = 1
-            GROUP BY strength
-            ORDER BY COUNT(*) DESC
-            """
-        ):
-            print(f"  {strength}: {count:,} shots, shooting {scoring:.1%}")
-        x_min, x_max, x_avg = connection.execute(
-            "SELECT MIN(x), MAX(x), AVG(x) FROM shots WHERE is_power_play = 1"
-        ).fetchone()
-        print(f"power-play x coordinates: min {x_min:.1f}, avg {x_avg:.1f}, max {x_max:.1f}")
+        for season in requested:
+            if season == current:
+                url = first_available_url(season)
+                if should_refresh_current(connection, season, url):
+                    load_season(connection, season, refresh=True)
+                else:
+                    print(f"{season}: current season is already up to date")
+                continue
+            if season_loaded(connection, season):
+                print(f"{season}: already in the database")
+                continue
+            load_season(connection, season, refresh=False)
     finally:
         connection.close()
+    return requested
+
+
+def ingest(seasons: tuple[int, ...] | None = None) -> None:
+    ensure_data(seasons)
     print(f"wrote {DB_PATH}")
 
 
 def main() -> None:
-    requested = tuple(int(arg) for arg in sys.argv[1:]) or DEFAULT_SEASONS
-    unknown = [season for season in requested if season not in SOURCES]
-    if unknown:
-        raise SystemExit(f"No download URL for season(s): {', '.join(map(str, unknown))}")
+    if sys.argv[1:]:
+        requested = tuple(int(arg) for arg in sys.argv[1:])
+    else:
+        requested = default_seasons()
     ingest(requested)
 
 

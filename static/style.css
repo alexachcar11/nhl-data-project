@@ -21,7 +21,7 @@ body {
   line-height: 1.45;
 }
 
-.mast, .filters, .status, .headline, .layout, footer {
+.mast, .tabs, .filters, .status, .headline, .layout, .compare-panel, footer {
   width: min(1120px, calc(100% - 32px));
   margin-left: auto;
   margin-right: auto;
@@ -48,6 +48,30 @@ h1 {
 }
 
 .deck { margin: 8px 0 0; color: var(--muted); font-size: 1.05rem; }
+
+.tabs {
+  display: flex;
+  gap: 8px;
+  margin-top: 18px;
+  border-bottom: 1px solid var(--line);
+}
+
+.tab {
+  margin: 0;
+  padding: 8px 14px 10px;
+  border: 0;
+  border-bottom: 3px solid transparent;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.tab[aria-selected="true"] {
+  color: var(--ink);
+  border-bottom-color: var(--red);
+}
 
 .filters {
   display: flex;
@@ -102,6 +126,39 @@ legend {
 
 .matrix-panel,
 .team-panel { grid-column: 1 / -1; }
+
+.compare-picks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 28px;
+  margin-bottom: 8px;
+}
+
+.compare-picks label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.95rem;
+}
+
+.panel-note {
+  margin: 0 0 8px;
+  color: var(--muted);
+  font-size: 0.88rem;
+}
+
+.compare-summary {
+  margin: 8px 0 0;
+  font-size: 0.92rem;
+}
+
+#full-rink {
+  display: block;
+  width: 100%;
+  height: auto;
+  background: var(--ice);
+  border-radius: 8px;
+}
 
 select, button.linkish {
   font: inherit;

@@ -13,6 +13,12 @@
     <p class="deck">Which shot types and locations score, across the league.</p>
   </header>
 
+  <nav class="tabs" role="tablist" aria-label="Views">
+    <button type="button" class="tab" id="tab-league" role="tab" aria-selected="true" aria-controls="view-league">League</button>
+    <button type="button" class="tab" id="tab-compare" role="tab" aria-selected="false" aria-controls="view-compare">Compare teams</button>
+  </nav>
+
+  <div id="view-league" role="tabpanel" aria-labelledby="tab-league">
   <section class="filters" id="filters" aria-label="Filters">
     <fieldset>
       <legend>Seasons</legend>
@@ -131,6 +137,57 @@
       </div>
     </section>
   </main>
+  </div>
+
+  <div id="view-compare" role="tabpanel" aria-labelledby="tab-compare" hidden>
+    <section class="filters" aria-label="Comparison filters">
+      <fieldset>
+        <legend>Seasons</legend>
+        <div id="compare-seasons" class="choices"></div>
+      </fieldset>
+      <fieldset>
+        <legend>Strength</legend>
+        <div id="compare-strengths" class="choices"></div>
+      </fieldset>
+      <fieldset>
+        <legend>Left net</legend>
+        <select id="team-a">
+          <option value="">Choose a team</option>
+        </select>
+      </fieldset>
+      <fieldset>
+        <legend>Right net</legend>
+        <select id="team-b">
+          <option value="">Choose a team</option>
+        </select>
+      </fieldset>
+      <fieldset>
+        <legend>Rink color</legend>
+        <div class="choices">
+          <label><input type="radio" name="compare-metric" value="sh" checked> Shooting %</label>
+          <label><input type="radio" name="compare-metric" value="xg"> Expected goals</label>
+        </div>
+      </fieldset>
+    </section>
+    <p id="compare-status" class="status" role="status"></p>
+    <section class="compare-panel">
+      <div class="panel-head">
+        <h2>Two teams on one rink</h2>
+        <p>Each club attacks its own net. The left club is rotated onto the far end. Color uses one scale for both. Seasons here are separate from the league tab.</p>
+      </div>
+      <p id="compare-note" class="panel-note"></p>
+      <div class="rink-wrap">
+        <svg id="full-rink" viewBox="0 0 210 95" role="img" aria-label="Full rink comparison of two teams"></svg>
+        <p id="full-tip" class="tip" hidden></p>
+      </div>
+      <div class="legend">
+        <span id="full-legend-low"></span>
+        <span class="legend-bar"></span>
+        <span id="full-legend-high"></span>
+      </div>
+      <p id="compare-summary" class="compare-summary"></p>
+    </section>
+  </div>
 
   <footer>
     <p>Shot data courtesy of <a href="https://moneypuck.com/data.htm">MoneyPuck.com</a>, used for non-commercial research. MoneyPuck’s files leave out blocked shots, so a shooting percentage here is goals divided by shots that reached or missed the net.</p>

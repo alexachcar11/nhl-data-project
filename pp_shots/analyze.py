@@ -6,6 +6,7 @@ import math
 import sqlite3
 from pathlib import Path
 
+from pp_shots.catalog import team_names
 from pp_shots.zones import ZONE_LABELS, ZONE_ORDER, pretty_shot_type
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -22,47 +23,10 @@ STRENGTH_LABELS = {
     "all": "All power plays",
 }
 
-TEAM_NAMES = {
-    "ANA": "Anaheim",
-    "ARI": "Arizona",
-    "BOS": "Boston",
-    "BUF": "Buffalo",
-    "CAR": "Carolina",
-    "CBJ": "Columbus",
-    "CGY": "Calgary",
-    "CHI": "Chicago",
-    "COL": "Colorado",
-    "DAL": "Dallas",
-    "DET": "Detroit",
-    "EDM": "Edmonton",
-    "FLA": "Florida",
-    "LAK": "Los Angeles",
-    "MIN": "Minnesota",
-    "MTL": "Montreal",
-    "NJD": "New Jersey",
-    "NSH": "Nashville",
-    "NYI": "Islanders",
-    "NYR": "Rangers",
-    "OTT": "Ottawa",
-    "PHI": "Philadelphia",
-    "PIT": "Pittsburgh",
-    "SEA": "Seattle",
-    "SJS": "San Jose",
-    "STL": "St. Louis",
-    "TBL": "Tampa Bay",
-    "TOR": "Toronto",
-    "UTA": "Utah",
-    "VAN": "Vancouver",
-    "VGK": "Vegas",
-    "WPG": "Winnipeg",
-    "WSH": "Washington",
-}
-
-
 def team_name(code: str | None) -> str:
     if not code:
         return "Unknown"
-    return TEAM_NAMES.get(code, code)
+    return team_names().get(code, code)
 
 
 def season_label(season: int) -> str:
@@ -72,7 +36,7 @@ def season_label(season: int) -> str:
 def connect() -> sqlite3.Connection:
     if not DB_PATH.exists():
         raise FileNotFoundError(
-            "No shot database yet. From the project folder, run: python -m pp_shots.ingest"
+            "No shot database yet. Starting the server loads it: python -m pp_shots.server"
         )
     connection = sqlite3.connect(DB_PATH)
     connection.row_factory = sqlite3.Row
@@ -114,7 +78,25 @@ def meta(connection: sqlite3.Connection) -> dict:
             """
         )
     ]
-    return {"seasons": seasons, "strengths": strengths, "min_attempts": MIN_ATTEMPTS}
+    teams = sorted(
+        (
+            {"id": row["team_code"], "label": team_name(row["team_code"])}
+            for row in connection.execute(
+                """
+                SELECT DISTINCT team_code
+                FROM shots
+                WHERE is_power_play = 1 AND team_code IS NOT NULL AND team_code != ''
+                """
+            )
+        ),
+        key=lambda team: team["label"],
+    )
+    return {
+        "seasons": seasons,
+        "strengths": strengths,
+        "teams": teams,
+        "min_attempts": MIN_ATTEMPTS,
+    }
 
 
 def _filters(seasons: list[int], strength: str, team: str | None = None) -> tuple[str, list]:
@@ -194,8 +176,6 @@ def hex_bins(connection: sqlite3.Connection, where: str, params: list) -> list[d
             cell[3] += 1
     hexes = []
     for (q, r), (attempts, goals, xg_sum, xg_n) in totals.items():
-        if attempts < MIN_HEX:
-            continue
         hexes.append(
             {
                 "corners": [[round(px, 2), round(py, 2)] for px, py in _hex_corners(q, r, HEX_SIZE)],
@@ -299,6 +279,53 @@ def _pct(value: float | None) -> str:
     return f"{value * 100:.1f}%"
 
 
+def _overall(connection: sqlite3.Connection, where: str, params: list, key: str, label: str) -> dict:
+    row = connection.execute(
+        f"""
+        SELECT COUNT(*) AS attempts,
+               COALESCE(SUM(goal), 0) AS goals,
+               COALESCE(SUM(xg), 0) AS xg_sum,
+               SUM(CASE WHEN xg IS NULL THEN 0 ELSE 1 END) AS xg_n
+        FROM shots
+        WHERE {where}
+        """,
+        params,
+    ).fetchone()
+    return _rate_row(key, label, row["attempts"], row["goals"], row["xg_sum"], row["xg_n"])
+
+
+def compare(seasons: list[int], strength: str, team_a: str, team_b: str) -> dict:
+    """Shot maps for two clubs, each in its own attacking end of a full rink."""
+    if strength not in STRENGTH_LABELS:
+        raise ValueError(f"Unknown strength: {strength}")
+    if not team_a or team_a == "all" or not team_b or team_b == "all":
+        raise ValueError("Choose two teams")
+    if team_a == team_b:
+        raise ValueError("Choose two different teams")
+    connection = connect()
+    try:
+        sides = []
+        for code, side in ((team_a, "left"), (team_b, "right")):
+            where, params = _filters(seasons, strength, code)
+            label = team_name(code)
+            sides.append(
+                {
+                    "side": side,
+                    "team": code,
+                    "label": label,
+                    "overall": _overall(connection, where, params, code, label),
+                    "hexes": hex_bins(connection, where, params),
+                }
+            )
+        return {
+            "min_hex": MIN_HEX,
+            "strength_label": STRENGTH_LABELS[strength],
+            "teams": sides,
+        }
+    finally:
+        connection.close()
+
+
 def summary(seasons: list[int], strength: str, team: str = "all") -> dict:
     if strength not in STRENGTH_LABELS:
         raise ValueError(f"Unknown strength: {strength}")
@@ -319,25 +346,7 @@ def summary(seasons: list[int], strength: str, team: str = "all") -> dict:
                 for row in _grouped(connection, league_where, league_params, "team_code")
             ]
         )
-        overall_rows = connection.execute(
-            f"""
-            SELECT COUNT(*) AS attempts,
-                   COALESCE(SUM(goal), 0) AS goals,
-                   COALESCE(SUM(xg), 0) AS xg_sum,
-                   SUM(CASE WHEN xg IS NULL THEN 0 ELSE 1 END) AS xg_n
-            FROM shots
-            WHERE {where}
-            """,
-            params,
-        ).fetchone()
-        overall = _rate_row(
-            "all",
-            "All shots",
-            overall_rows["attempts"],
-            overall_rows["goals"],
-            overall_rows["xg_sum"],
-            overall_rows["xg_n"],
-        )
+        overall = _overall(connection, where, params, "all", "All shots")
         by_type = _sort_rates(
             [
                 _rate_row(
