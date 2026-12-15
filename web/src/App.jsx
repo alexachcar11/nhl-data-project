@@ -5,13 +5,20 @@ import { FilterGroup, MetricChoices, SeasonChoices, StrengthChoices, TeamSelect 
 import { IdentityView } from "./components/IdentityView.jsx";
 import { LeagueView } from "./components/LeagueView.jsx";
 import { HandednessView } from "./components/HandednessView.jsx";
+import { MatchupView } from "./components/MatchupView.jsx";
 import { PkView } from "./components/PkView.jsx";
 import { PlayersView } from "./components/PlayersView.jsx";
 import { RegressView } from "./components/RegressView.jsx";
 import { SequenceView } from "./components/SequenceView.jsx";
 import { ShotDataView } from "./components/ShotDataView.jsx";
 
-const TABS = [
+const PARENTS = [
+  { id: "pp", label: "Power play" },
+  { id: "pk", label: "Penalty kill" },
+  { id: "overlap", label: "Matchup" },
+];
+
+const PP_TABS = [
   { id: "league", label: "League" },
   { id: "types", label: "Shot Data" },
   { id: "identity", label: "Identity" },
@@ -19,11 +26,11 @@ const TABS = [
   { id: "sequence", label: "Sequence" },
   { id: "players", label: "Players" },
   { id: "regress", label: "Regression" },
-  { id: "pk", label: "Penalty kill" },
   { id: "compare", label: "Compare teams" },
 ];
 
 export default function App() {
+  const [parent, setParent] = useState("pp");
   const [tab, setTab] = useState("league");
   const [meta, setMeta] = useState(null);
   const [bootError, setBootError] = useState("");
@@ -54,6 +61,8 @@ export default function App() {
   const [compare, setCompare] = useState(null);
   const [compareStatus, setCompareStatus] = useState("");
 
+  const [overlapSeasons, setOverlapSeasons] = useState([]);
+  const [overlapStrength, setOverlapStrength] = useState("5v4");
   const [pkSeasons, setPkSeasons] = useState([]);
   const [pkStrength, setPkStrength] = useState("5v4");
   const [pkTeam, setPkTeam] = useState("all");
@@ -77,6 +86,7 @@ export default function App() {
         setSeasons(ids);
         setCompareSeasons(ids);
         setPkSeasons(ids);
+        setOverlapSeasons(ids);
       })
       .catch((error) => {
         if (!cancelled) setBootError(error.message);
@@ -187,7 +197,7 @@ export default function App() {
 
   useEffect(() => {
     if (!meta) return;
-    if (pkSeasons.length === 0) {
+    if (overlapSeasons.length === 0) {
       setMatchup(null);
       setMatchupStatus("Choose at least one season.");
       return;
@@ -199,7 +209,7 @@ export default function App() {
     }
     let cancelled = false;
     setMatchupStatus("Updating the matchup…");
-    const url = `/api/matchup?seasons=${seasonQuery(pkSeasons)}&strength=${pkStrength}&team_a=${encodeURIComponent(matchupPp)}&team_b=${encodeURIComponent(matchupPk)}`;
+    const url = `/api/matchup?seasons=${seasonQuery(overlapSeasons)}&strength=${overlapStrength}&team_a=${encodeURIComponent(matchupPp)}&team_b=${encodeURIComponent(matchupPk)}`;
     getJson(url).then((data) => {
       if (cancelled) return;
       setMatchup(data);
@@ -211,7 +221,7 @@ export default function App() {
       }
     });
     return () => { cancelled = true; };
-  }, [meta, pkSeasons, pkStrength, matchupPp, matchupPk]);
+  }, [meta, overlapSeasons, overlapStrength, matchupPp, matchupPk]);
 
   const present = useMemo(() => new Set((meta?.strengths || []).map((row) => row.id)), [meta]);
   const leagueTeams = useMemo(() => {
@@ -247,25 +257,42 @@ export default function App() {
         <p className="deck">NHL regular-season special teams</p>
       </header>
 
-      <nav className="tabs" role="tablist" aria-label="Views">
-        {TABS.map((item) => (
+      <nav className="parents" role="tablist" aria-label="Sections">
+        {PARENTS.map((item) => (
           <button
             key={item.id}
             type="button"
-            className="tab"
+            className="parent"
             role="tab"
-            aria-selected={tab === item.id}
-            aria-controls={`view-${item.id}`}
-            onClick={() => setTab(item.id)}
+            aria-selected={parent === item.id}
+            onClick={() => setParent(item.id)}
           >
             {item.label}
           </button>
         ))}
       </nav>
 
+      {parent === "pp" ? (
+        <nav className="tabs" role="tablist" aria-label="Power play views">
+          {PP_TABS.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              className="tab"
+              role="tab"
+              aria-selected={tab === item.id}
+              aria-controls={`view-${item.id}`}
+              onClick={() => setTab(item.id)}
+            >
+              {item.label}
+            </button>
+          ))}
+        </nav>
+      ) : null}
+
       {bootError ? <p className="status" role="status">{bootError}</p> : null}
 
-      {tab !== "compare" && tab !== "pk" && meta ? (
+      {parent === "pp" && tab !== "compare" && meta ? (
         <div id="league-shared">
           <section className="filters" aria-label="Filters">
             <SeasonChoices
@@ -288,7 +315,7 @@ export default function App() {
             <p className="headline">{payload.headline}</p>
           ) : null}
 
-      {tab === "league" && payload ? (
+      {parent === "pp" && tab === "league" && payload ? (
         <LeagueView
           payload={payload}
           metric={metric}
@@ -298,8 +325,8 @@ export default function App() {
           onPickTeam={pickTeam}
         />
       ) : null}
-      {tab === "types" && payload ? <ShotDataView payload={payload} /> : null}
-      {tab === "identity" && identity ? (
+      {parent === "pp" && tab === "types" && payload ? <ShotDataView payload={payload} /> : null}
+      {parent === "pp" && tab === "identity" && identity ? (
         <IdentityView
           payload={identity}
           team={team}
@@ -308,14 +335,14 @@ export default function App() {
           onPickTeam={pickTeam}
         />
       ) : null}
-      {tab === "sequence" && sequence ? <SequenceView payload={sequence} /> : null}
-      {tab === "players" && players ? (
+      {parent === "pp" && tab === "sequence" && sequence ? <SequenceView payload={sequence} /> : null}
+      {parent === "pp" && tab === "players" && players ? (
         <PlayersView payload={players} sort={playerSort} onSort={setPlayerSort} />
       ) : null}
-      {tab === "handedness" && handedness ? (
+      {parent === "pp" && tab === "handedness" && handedness ? (
         <HandednessView payload={handedness} sort={handSort} onSort={setHandSort} />
       ) : null}
-      {tab === "regress" && regress ? (
+      {parent === "pp" && tab === "regress" && regress ? (
         <RegressView
           payload={regress}
           sort={regressSort}
@@ -333,7 +360,7 @@ export default function App() {
         </div>
       ) : null}
 
-      {tab === "pk" && meta ? (
+      {parent === "pk" && meta ? (
         <PkView
           metaSeasons={meta.seasons}
           present={present}
@@ -345,21 +372,32 @@ export default function App() {
           sort={pkSort}
           status={pkStatus}
           payload={pkPayload}
-          matchupPp={matchupPp}
-          matchupPk={matchupPk}
-          matchup={matchup}
-          matchupStatus={matchupStatus}
           onToggleSeason={(id) => toggleSeason(id, pkSeasons, setPkSeasons)}
           onStrength={setPkStrength}
           onTeam={setPkTeam}
           onMetric={setPkMetric}
           onSort={setPkSort}
           onPickTeam={(key) => setPkTeam((current) => (current === key ? "all" : key))}
+        />
+      ) : null}
+      {parent === "overlap" && meta ? (
+        <MatchupView
+          metaSeasons={meta.seasons}
+          present={present}
+          seasons={overlapSeasons}
+          strength={overlapStrength}
+          teams={compareTeams}
+          matchupPp={matchupPp}
+          matchupPk={matchupPk}
+          matchup={matchup}
+          matchupStatus={matchupStatus}
+          onToggleSeason={(id) => toggleSeason(id, overlapSeasons, setOverlapSeasons)}
+          onStrength={setOverlapStrength}
           onMatchupPp={setMatchupPp}
           onMatchupPk={setMatchupPk}
         />
       ) : null}
-      {tab === "compare" && meta ? (
+      {parent === "pp" && tab === "compare" && meta ? (
         <CompareView
           metaSeasons={meta.seasons}
           present={present}
