@@ -3,7 +3,7 @@ import { formatInt, formatPct } from "../format.js";
 import { fx, fy, hexScale, mixColor, OZONE_PATH, relativeMinHex } from "../rink.js";
 import { Tip, tipFromEvent } from "./Tip.jsx";
 
-export function OffensiveRink({ payload, metric }) {
+export function OffensiveRink({ payload, metric, title = "Where the shot comes from" }) {
   const [tip, setTip] = useState(null);
   const prepared = useMemo(() => {
     const totalShots = payload.overall?.attempts || 0;
@@ -23,7 +23,7 @@ export function OffensiveRink({ payload, metric }) {
   return (
     <section className="rink-panel">
       <div className="panel-head">
-        <h2>Where the shot comes from</h2>
+        <h2>{title}</h2>
         <p>{note}</p>
       </div>
       <div className="rink-wrap">

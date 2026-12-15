@@ -5,6 +5,7 @@ import { MetricChoices, SeasonChoices, StrengthChoices, TeamSelect } from "./com
 import { IdentityView } from "./components/IdentityView.jsx";
 import { LeagueView } from "./components/LeagueView.jsx";
 import { HandednessView } from "./components/HandednessView.jsx";
+import { PkView } from "./components/PkView.jsx";
 import { PlayersView } from "./components/PlayersView.jsx";
 import { RegressView } from "./components/RegressView.jsx";
 import { SequenceView } from "./components/SequenceView.jsx";
@@ -18,6 +19,7 @@ const TABS = [
   { id: "sequence", label: "Sequence" },
   { id: "players", label: "Players" },
   { id: "regress", label: "Regression" },
+  { id: "pk", label: "Penalty kill" },
   { id: "compare", label: "Compare teams" },
 ];
 
@@ -52,6 +54,18 @@ export default function App() {
   const [compare, setCompare] = useState(null);
   const [compareStatus, setCompareStatus] = useState("");
 
+  const [pkSeasons, setPkSeasons] = useState([]);
+  const [pkStrength, setPkStrength] = useState("5v4");
+  const [pkTeam, setPkTeam] = useState("all");
+  const [pkMetric, setPkMetric] = useState("sh");
+  const [pkSort, setPkSort] = useState({ key: "sh_pct", direction: "desc" });
+  const [pkPayload, setPkPayload] = useState(null);
+  const [pkStatus, setPkStatus] = useState("");
+  const [matchupPp, setMatchupPp] = useState("");
+  const [matchupPk, setMatchupPk] = useState("");
+  const [matchup, setMatchup] = useState(null);
+  const [matchupStatus, setMatchupStatus] = useState("");
+
   useEffect(() => {
     let cancelled = false;
     getJson("/api/meta")
@@ -61,6 +75,7 @@ export default function App() {
         const ids = data.seasons.map((season) => season.id);
         setSeasons(ids);
         setCompareSeasons(ids);
+        setPkSeasons(ids);
       })
       .catch((error) => {
         if (!cancelled) setBootError(error.message);
@@ -145,6 +160,58 @@ export default function App() {
     return () => { cancelled = true; };
   }, [meta, compareSeasons, compareStrength, teamA, teamB]);
 
+
+  useEffect(() => {
+    if (!meta) return;
+    if (pkSeasons.length === 0) {
+      setPkPayload(null);
+      setPkStatus("Choose at least one season.");
+      return;
+    }
+    let cancelled = false;
+    setPkStatus("Updating…");
+    const query = `seasons=${seasonQuery(pkSeasons)}&strength=${pkStrength}&team=${encodeURIComponent(pkTeam)}`;
+    getJson(`/api/pk?${query}`).then((data) => {
+      if (cancelled) return;
+      setPkPayload(data);
+      setPkStatus("");
+    }).catch((error) => {
+      if (!cancelled) {
+        setPkPayload(null);
+        setPkStatus(error.message);
+      }
+    });
+    return () => { cancelled = true; };
+  }, [meta, pkSeasons, pkStrength, pkTeam]);
+
+  useEffect(() => {
+    if (!meta) return;
+    if (pkSeasons.length === 0) {
+      setMatchup(null);
+      setMatchupStatus("Choose at least one season.");
+      return;
+    }
+    if (!matchupPp || !matchupPk) {
+      setMatchup(null);
+      setMatchupStatus("Pick a power play and a penalty kill.");
+      return;
+    }
+    let cancelled = false;
+    setMatchupStatus("Updating the matchup…");
+    const url = `/api/matchup?seasons=${seasonQuery(pkSeasons)}&strength=${pkStrength}&team_a=${encodeURIComponent(matchupPp)}&team_b=${encodeURIComponent(matchupPk)}`;
+    getJson(url).then((data) => {
+      if (cancelled) return;
+      setMatchup(data);
+      setMatchupStatus("");
+    }).catch((error) => {
+      if (!cancelled) {
+        setMatchup(null);
+        setMatchupStatus(error.message);
+      }
+    });
+    return () => { cancelled = true; };
+  }, [meta, pkSeasons, pkStrength, matchupPp, matchupPk]);
+
   const present = useMemo(() => new Set((meta?.strengths || []).map((row) => row.id)), [meta]);
   const leagueTeams = useMemo(() => {
     if (!payload) return [];
@@ -198,7 +265,7 @@ export default function App() {
 
       {bootError ? <p className="status" role="status">{bootError}</p> : null}
 
-      {tab !== "compare" && meta ? (
+      {tab !== "compare" && tab !== "pk" && meta ? (
         <div id="league-shared">
           <section className="filters" aria-label="Filters">
             <SeasonChoices
@@ -263,6 +330,33 @@ export default function App() {
           }}
         />
       ) : null}
+
+      {tab === "pk" && meta ? (
+        <PkView
+          metaSeasons={meta.seasons}
+          present={present}
+          seasons={pkSeasons}
+          strength={pkStrength}
+          team={pkTeam}
+          teams={compareTeams}
+          metric={pkMetric}
+          sort={pkSort}
+          status={pkStatus}
+          payload={pkPayload}
+          matchupPp={matchupPp}
+          matchupPk={matchupPk}
+          matchup={matchup}
+          matchupStatus={matchupStatus}
+          onToggleSeason={(id) => toggleSeason(id, pkSeasons, setPkSeasons)}
+          onStrength={setPkStrength}
+          onTeam={setPkTeam}
+          onMetric={setPkMetric}
+          onSort={setPkSort}
+          onPickTeam={(key) => setPkTeam((current) => (current === key ? "all" : key))}
+          onMatchupPp={setMatchupPp}
+          onMatchupPk={setMatchupPk}
+        />
+      ) : null}
       {tab === "compare" && meta ? (
         <CompareView
           metaSeasons={meta.seasons}
@@ -287,6 +381,7 @@ export default function App() {
         <p>
           Shot data courtesy of <a href="https://moneypuck.com/data.htm">MoneyPuck.com</a>, used for non-commercial research.
           MoneyPuck’s files leave out blocked shots, so a shooting percentage here is goals divided by shots that reached or missed the net.
+          Penalty-kill views are unblocked shots against, not true PK%.
         </p>
       </footer>
     </>
