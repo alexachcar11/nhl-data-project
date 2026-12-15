@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { getJson, seasonQuery } from "./api.js";
 import { CompareView } from "./components/CompareView.jsx";
-import { MetricChoices, SeasonChoices, StrengthChoices, TeamSelect } from "./components/Filters.jsx";
+import { FilterGroup, MetricChoices, SeasonChoices, StrengthChoices, TeamSelect } from "./components/Filters.jsx";
 import { IdentityView } from "./components/IdentityView.jsx";
 import { LeagueView } from "./components/LeagueView.jsx";
 import { HandednessView } from "./components/HandednessView.jsx";
@@ -274,8 +274,10 @@ export default function App() {
               name="season"
               onToggle={(id) => toggleSeason(id, seasons, setSeasons)}
             />
-            <StrengthChoices present={present} name="strength" value={strength} onChange={setStrength} />
-            <TeamSelect id="team" label="Team" value={team} teams={leagueTeams} allLabel="All teams" onChange={setTeam} />
+            <FilterGroup>
+              <StrengthChoices present={present} name="strength" value={strength} onChange={setStrength} />
+              <TeamSelect id="team" label="Team" value={team} teams={leagueTeams} allLabel="All teams" onChange={setTeam} />
+            </FilterGroup>
             {tab === "league" ? <MetricChoices name="metric" value={metric} onChange={setMetric} /> : null}
           </section>
           {status ? <p className="status" role="status">{status}</p> : null}
@@ -285,8 +287,6 @@ export default function App() {
           {payload && tab !== "players" && tab !== "identity" && tab !== "regress" && tab !== "handedness" && tab !== "sequence" ? (
             <p className="headline">{payload.headline}</p>
           ) : null}
-        </div>
-      ) : null}
 
       {tab === "league" && payload ? (
         <LeagueView
@@ -329,6 +329,8 @@ export default function App() {
             });
           }}
         />
+      ) : null}
+        </div>
       ) : null}
 
       {tab === "pk" && meta ? (

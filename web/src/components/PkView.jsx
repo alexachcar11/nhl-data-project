@@ -1,5 +1,5 @@
 import { formatInt, formatPct, formatSigned, toggleSort } from "../format.js";
-import { MetricChoices, SeasonChoices, StrengthChoices, TeamSelect } from "./Filters.jsx";
+import { FilterGroup, MetricChoices, SeasonChoices, StrengthChoices, TeamSelect } from "./Filters.jsx";
 import { OffensiveRink } from "./OffensiveRink.jsx";
 import { STAT_COLUMNS, StatTable } from "./StatTable.jsx";
 
@@ -47,14 +47,16 @@ export function PkView({
     <>
       <section className="filters" aria-label="Penalty kill filters">
         <SeasonChoices seasons={metaSeasons} selected={seasons} name="pk-season" onToggle={onToggleSeason} />
-        <StrengthChoices present={present} name="pk-strength" value={strength} onChange={onStrength} />
-        <TeamSelect id="pk-team" label="Penalty kill" value={team} teams={teams} allLabel="All penalty kills" onChange={onTeam} />
+        <FilterGroup>
+          <StrengthChoices present={present} name="pk-strength" value={strength} onChange={onStrength} />
+          <TeamSelect id="pk-team" label="Penalty kill" value={team} teams={teams} allLabel="All penalty kills" onChange={onTeam} />
+        </FilterGroup>
         <MetricChoices name="pk-metric" value={metric} onChange={onMetric} />
       </section>
       {status ? <p className="status" role="status">{status}</p> : null}
       {payload ? <p className="headline">{payload.headline}</p> : null}
       {payload ? (
-        <main className="layout">
+        <main className="layout rink-layout">
           <OffensiveRink payload={payload} metric={metric} title="Where shots are allowed" />
           <section className="team-panel">
             <div className="panel-head">
@@ -101,30 +103,37 @@ export function PkView({
         </section>
       ) : null}
 
-      <section className="filters" aria-label="Matchup">
-        <TeamSelect
-          id="matchup-pp"
-          label="Power play"
-          value={matchupPp}
-          teams={teams}
-          emptyLabel="Choose a PP team"
-          onChange={onMatchupPp}
-        />
-        <TeamSelect
-          id="matchup-pk"
-          label="Penalty kill"
-          value={matchupPk}
-          teams={teams}
-          emptyLabel="Choose a PK team"
-          onChange={onMatchupPk}
-        />
+      <section className="pk-extra matchup">
+        <div className="panel-head">
+          <h2>Zone matchup</h2>
+          <p>Pick a power play and a penalty kill to compare where each side lives in the offensive zone.</p>
+        </div>
+        <section className="filters filters-local" aria-label="Matchup">
+        <FilterGroup>
+          <TeamSelect
+            id="matchup-pp"
+            label="Power play"
+            value={matchupPp}
+            teams={teams}
+            emptyLabel="Choose a PP team"
+            onChange={onMatchupPp}
+          />
+          <TeamSelect
+            id="matchup-pk"
+            label="Penalty kill"
+            value={matchupPk}
+            teams={teams}
+            emptyLabel="Choose a PK team"
+            onChange={onMatchupPk}
+          />
+        </FilterGroup>
+        </section>
       </section>
       {matchupStatus ? <p className="status" role="status">{matchupStatus}</p> : null}
       {matchup ? <p className="headline">{matchup.headline}</p> : null}
       {matchup ? (
         <section className="tables pk-extra">
           <div className="panel-head">
-            <h2>Zone matchup</h2>
             <p>
               {matchup.pp_label} power-play attempt share versus {matchup.pk_label} allowed share.
               Highlighted row is the largest overlap. Unblocked shots only; blocked shots are missing.

@@ -21,7 +21,16 @@ body {
   line-height: 1.45;
 }
 
-.mast, .tabs, .filters, .status, .headline, .layout, .compare-panel, .player-panel, .identity-panel, .pk-extra, #league-shared, footer {
+.mast, .status, .headline, .layout, .compare-panel, .player-panel, .identity-panel, .pk-extra, footer {
+  width: min(1120px, calc(100% - 32px));
+  margin-left: auto;
+  margin-right: auto;
+}
+
+#league-shared { width: 100%; }
+
+#league-shared > .status,
+#league-shared > .headline {
   width: min(1120px, calc(100% - 32px));
   margin-left: auto;
   margin-right: auto;
@@ -50,13 +59,27 @@ h1 {
 .deck { margin: 8px 0 0; color: var(--muted); font-size: 1.05rem; }
 
 .tabs {
+  --tab-bar: 48px;
+  position: sticky;
+  top: 0;
+  z-index: 5;
   display: flex;
+  flex-wrap: nowrap;
   gap: 8px;
+  height: var(--tab-bar);
   margin-top: 18px;
+  padding-left: max(16px, calc((100% - 1120px) / 2));
+  padding-right: max(16px, calc((100% - 1120px) / 2));
+  align-items: flex-end;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  background: var(--paper);
   border-bottom: 1px solid var(--line);
+  scrollbar-width: thin;
 }
 
 .tab {
+  flex: none;
   margin: 0;
   padding: 8px 14px 10px;
   border: 0;
@@ -65,6 +88,7 @@ h1 {
   color: var(--muted);
   font: inherit;
   font-weight: 650;
+  white-space: nowrap;
   cursor: pointer;
 }
 
@@ -74,10 +98,33 @@ h1 {
 }
 
 .filters {
+  position: sticky;
+  top: 48px;
+  z-index: 4;
   display: flex;
   flex-wrap: wrap;
-  gap: 18px 32px;
-  padding: 18px 0 8px;
+  align-items: flex-end;
+  gap: 16px 28px;
+  width: 100%;
+  margin: 0;
+  padding: 14px max(16px, calc((100% - 1120px) / 2)) 10px;
+  background: var(--paper);
+}
+
+.filters-local {
+  position: static;
+  width: auto;
+  padding: 0 0 8px;
+  background: transparent;
+}
+
+.matchup { margin-top: 8px; }
+
+.filter-group {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: flex-end;
+  gap: 12px 16px;
 }
 
 fieldset {
@@ -104,6 +151,50 @@ legend {
   font-size: 0.95rem;
 }
 
+.season-menu { position: relative; }
+
+.season-menu details { position: relative; }
+
+.season-menu summary {
+  width: 14rem;
+  max-width: 100%;
+  padding: 6px 8px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  overflow: hidden;
+  font-size: 0.95rem;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  list-style: none;
+}
+
+.season-menu summary::-webkit-details-marker { display: none; }
+
+.season-menu-panel {
+  position: absolute;
+  z-index: 6;
+  top: calc(100% + 4px);
+  left: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 100%;
+  padding: 8px 10px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  box-shadow: 0 8px 20px rgba(27, 36, 48, 0.08);
+}
+
+.season-menu-panel label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.95rem;
+}
+
 .status, .headline { min-height: 1.4em; }
 
 .status { color: var(--muted); }
@@ -124,10 +215,40 @@ legend {
   align-items: start;
 }
 
-.rink-panel,
+.rink-layout {
+  grid-template-columns: min(520px, 100%) minmax(0, 1fr);
+}
+
 .matrix-panel,
 .team-panel,
 .identity-panel { grid-column: 1 / -1; }
+
+.rink-panel {
+  width: min(520px, 100%);
+  justify-self: start;
+}
+
+.rink-layout .team-panel {
+  grid-column: auto;
+  min-width: 0;
+  height: 0;
+  min-height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+.rink-layout .team-panel .table-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.rink-layout .team-panel thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--paper);
+}
 
 .identity-cards {
   display: grid;
@@ -181,8 +302,10 @@ legend {
 
 #full-rink {
   display: block;
-  width: 100%;
+  width: min(880px, 100%);
   height: auto;
+  margin-left: auto;
+  margin-right: auto;
   background: var(--ice);
   border-radius: 8px;
 }
@@ -193,6 +316,8 @@ select, button.linkish {
 }
 
 select {
+  width: 14rem;
+  max-width: 100%;
   padding: 6px 8px;
   background: var(--card);
   border: 1px solid var(--line);
@@ -326,4 +451,5 @@ footer a { color: var(--blue); }
 @media (max-width: 860px) {
   h1 { font-size: 2.1rem; }
   .layout { grid-template-columns: 1fr; }
+  .filter-group { flex-wrap: wrap; }
 }
