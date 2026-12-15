@@ -47,6 +47,8 @@ COLUMN_CANDIDATES = {
     "away_code": ("awayTeamCode",),
     "shooter_id": ("shooterPlayerId",),
     "shooter_name": ("shooterName",),
+    "shooter_hand": ("shooterLeftRight", "shooterHand", "shooterHandedness"),
+    "shooter_position": ("playerPositionThatDidEvent", "shooterPosition", "playerPosition"),
 }
 
 REQUIRED = (
@@ -68,9 +70,10 @@ REQUIRED = (
 SHOT_EVENTS = {"SHOT", "GOAL", "MISS"}
 INSERT_SQL = """
 INSERT INTO shots (
-    season, game_id, team_code, shooter_id, shooter_name, goal, shot_type, x, y, xg,
+    season, game_id, team_code, shooter_id, shooter_name, shooter_hand, shooter_position,
+    goal, shot_type, x, y, xg,
     is_power_play, strength, zone, shooting_skaters, defending_skaters
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 """
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS shots (
@@ -79,6 +82,8 @@ CREATE TABLE IF NOT EXISTS shots (
     team_code TEXT,
     shooter_id INTEGER,
     shooter_name TEXT,
+    shooter_hand TEXT,
+    shooter_position TEXT,
     goal INTEGER NOT NULL,
     shot_type TEXT NOT NULL,
     x REAL NOT NULL,
@@ -172,6 +177,17 @@ def as_float(value: str | None) -> float | None:
     return float(value)
 
 
+def normalize_hand(value: str | None) -> str | None:
+    if value is None or not str(value).strip():
+        return None
+    token = str(value).strip().upper()
+    if token in {"L", "LEFT"}:
+        return "L"
+    if token in {"R", "RIGHT"}:
+        return "R"
+    return None
+
+
 def load_zip(connection: sqlite3.Connection, path: Path) -> tuple[int, int]:
     kept = 0
     power_plays = 0
@@ -215,6 +231,13 @@ def load_zip(connection: sqlite3.Connection, path: Path) -> tuple[int, int]:
                 shooter_name = (
                     (row.get(columns["shooter_name"]) or "").strip() if "shooter_name" in columns else ""
                 )
+                shooter_hand = (
+                    normalize_hand(row.get(columns["shooter_hand"])) if "shooter_hand" in columns else None
+                )
+                shooter_position = None
+                if "shooter_position" in columns:
+                    raw_pos = (row.get(columns["shooter_position"]) or "").strip().upper()
+                    shooter_position = raw_pos or None
                 batch.append(
                     (
                         as_int(row.get(columns["season"])),
@@ -222,6 +245,8 @@ def load_zip(connection: sqlite3.Connection, path: Path) -> tuple[int, int]:
                         shooting_club(row, columns, team),
                         shooter_id,
                         shooter_name or None,
+                        shooter_hand,
+                        shooter_position,
                         goal,
                         shot_type,
                         x,
@@ -254,8 +279,8 @@ def connect_db() -> sqlite3.Connection:
     ).fetchone()
     if existing:
         columns = {row[1] for row in connection.execute("PRAGMA table_info(shots)")}
-        if "shooter_id" not in columns:
-            print("Rebuilding the shot table so it can store shooters.")
+        if "shooter_id" not in columns or "shooter_hand" not in columns:
+            print("Rebuilding the shot table so it can store shooters and handedness.")
             connection.execute("DROP TABLE shots")
             connection.execute("DELETE FROM ingest_meta")
             connection.commit()

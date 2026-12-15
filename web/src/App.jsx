@@ -4,6 +4,7 @@ import { CompareView } from "./components/CompareView.jsx";
 import { MetricChoices, SeasonChoices, StrengthChoices, TeamSelect } from "./components/Filters.jsx";
 import { IdentityView } from "./components/IdentityView.jsx";
 import { LeagueView } from "./components/LeagueView.jsx";
+import { HandednessView } from "./components/HandednessView.jsx";
 import { PlayersView } from "./components/PlayersView.jsx";
 import { RegressView } from "./components/RegressView.jsx";
 import { ShotDataView } from "./components/ShotDataView.jsx";
@@ -12,6 +13,7 @@ const TABS = [
   { id: "league", label: "League" },
   { id: "types", label: "Shot Data" },
   { id: "identity", label: "Identity" },
+  { id: "handedness", label: "Handedness" },
   { id: "players", label: "Players" },
   { id: "regress", label: "Regression" },
   { id: "compare", label: "Compare teams" },
@@ -30,11 +32,13 @@ export default function App() {
   const [playerSort, setPlayerSort] = useState({ key: "gax", direction: "desc" });
   const [regressMode, setRegressMode] = useState("hottest");
   const [regressSort, setRegressSort] = useState({ key: "shrunken_residual", direction: "desc" });
+  const [handSort, setHandSort] = useState({ key: "off_hand_share", direction: "desc" });
   const [payload, setPayload] = useState(null);
   const [players, setPlayers] = useState(null);
   const [identity, setIdentity] = useState(null);
   const [identitySort, setIdentitySort] = useState({ key: "zone_share_delta", direction: "desc" });
   const [regress, setRegress] = useState(null);
+  const [handedness, setHandedness] = useState(null);
   const [status, setStatus] = useState("Loading shot data…");
 
   const [compareSeasons, setCompareSeasons] = useState([]);
@@ -69,6 +73,7 @@ export default function App() {
       setPlayers(null);
       setIdentity(null);
       setRegress(null);
+      setHandedness(null);
       return;
     }
     let cancelled = false;
@@ -79,12 +84,14 @@ export default function App() {
       getJson(`/api/players?${query}`),
       getJson(`/api/identity?${query}`),
       getJson(`/api/regress?${query}&mode=${regressMode}`),
-    ]).then(([summary, playerPayload, identityPayload, regressPayload]) => {
+      getJson(`/api/handedness?${query}`),
+    ]).then(([summary, playerPayload, identityPayload, regressPayload, handPayload]) => {
       if (cancelled) return;
       setPayload(summary);
       setPlayers(playerPayload);
       setIdentity(identityPayload);
       setRegress(regressPayload);
+      setHandedness(handPayload);
       setStatus("");
     }).catch((error) => {
       if (cancelled) return;
@@ -93,6 +100,7 @@ export default function App() {
       setPlayers(null);
       setIdentity(null);
       setRegress(null);
+      setHandedness(null);
     });
     return () => { cancelled = true; };
   }, [meta, seasons, strength, team, regressMode]);
@@ -198,7 +206,8 @@ export default function App() {
           </section>
           {status ? <p className="status" role="status">{status}</p> : null}
           {tab === "identity" && identity ? <p className="headline">{identity.headline}</p> : null}
-          {payload && tab !== "players" && tab !== "identity" && tab !== "regress" ? (
+          {tab === "handedness" && handedness ? <p className="headline">{handedness.headline}</p> : null}
+          {payload && tab !== "players" && tab !== "identity" && tab !== "regress" && tab !== "handedness" ? (
             <p className="headline">{payload.headline}</p>
           ) : null}
         </div>
@@ -226,6 +235,9 @@ export default function App() {
       ) : null}
       {tab === "players" && players ? (
         <PlayersView payload={players} sort={playerSort} onSort={setPlayerSort} />
+      ) : null}
+      {tab === "handedness" && handedness ? (
+        <HandednessView payload={handedness} sort={handSort} onSort={setHandSort} />
       ) : null}
       {tab === "regress" && regress ? (
         <RegressView

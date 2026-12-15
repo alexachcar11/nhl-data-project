@@ -977,3 +977,241 @@ def regress(seasons: list[int], strength: str, team: str = "all", mode: str = "h
         }
     finally:
         connection.close()
+
+HAND_LABELS = {"L": "Left shot", "R": "Right shot"}
+FLANK_ZONES = ("left_circle", "right_circle", "left_point", "right_point")
+OFF_HAND_CIRCLE = {"L": "right_circle", "R": "left_circle"}
+STRONG_CIRCLE = {"L": "left_circle", "R": "right_circle"}
+MIN_HAND_PLAYER = 15
+
+
+def _hand_label(code: str | None) -> str:
+    if not code:
+        return "Unknown"
+    return HAND_LABELS.get(code, code)
+
+
+def _handedness_headline(
+    by_hand_zone: list[dict],
+    by_hand: list[dict],
+    overall: dict,
+    strength: str,
+    seasons: list[int],
+    team: str | None,
+) -> str:
+    span = _season_span(seasons)
+    strength_name = STRENGTH_LABELS.get(strength, strength)
+    club = f" for {team_name(team)}" if team and team != "all" else ""
+    if overall["attempts"] == 0:
+        return f"No {strength_name.lower()} shots{club} in {span}."
+    lookup = {(row["hand"], row["zone"]): row for row in by_hand_zone}
+    parts = []
+    for hand in ("L", "R"):
+        totals = next((row for row in by_hand if row["key"] == hand), None)
+        if not totals or not totals["attempts"]:
+            continue
+        off_zone = OFF_HAND_CIRCLE[hand]
+        strong_zone = STRONG_CIRCLE[hand]
+        off_row = lookup.get((hand, off_zone))
+        strong_row = lookup.get((hand, strong_zone))
+        off_share = off_row["share"] if off_row else 0
+        strong_share = strong_row["share"] if strong_row else 0
+        off_pct = _pct(off_row["sh_pct"]) if off_row else "n/a"
+        parts.append(
+            f"{HAND_LABELS[hand].lower()} players take {_pct(off_share)} of their unblocked shots "
+            f"from the {ZONE_LABELS[off_zone].lower()} (off-hand one-timer flank) versus "
+            f"{_pct(strong_share)} from the {ZONE_LABELS[strong_zone].lower()} (strong side)"
+            + (f", shooting {off_pct} from the off-hand circle" if off_row else "")
+        )
+    if not parts:
+        return (
+            f"{span}{club}, {strength_name.lower()}: {overall['attempts']:,} unblocked shots, "
+            "but no recorded shooter handedness."
+        )
+    lead = f"On the {strength_name.lower()} in {span}{club}, "
+    return lead + "; ".join(parts) + ". Positive y is the shooter's left when facing the attacking net."
+
+
+def handedness(seasons: list[int], strength: str, team: str = "all") -> dict:
+    if strength not in STRENGTH_LABELS:
+        raise ValueError(f"Unknown strength: {strength}")
+    connection = connect()
+    try:
+        columns = {row[1] for row in connection.execute("PRAGMA table_info(shots)")}
+        if "shooter_hand" not in columns:
+            raise ValueError("Restart the server to reload shot files with shooter handedness.")
+        where, params = _filters(seasons, strength, team)
+        overall = _overall(connection, where, params, "all", "All shots")
+        by_hand = _sort_rates(
+            [
+                _rate_row(
+                    row["bucket"] or "",
+                    _hand_label(row["bucket"]),
+                    row["attempts"],
+                    row["goals"],
+                    row["xg_sum"],
+                    row["xg_n"],
+                )
+                for row in _grouped(connection, where, params, "shooter_hand")
+            ]
+        )
+        hand_totals = {row["key"]: row["attempts"] for row in by_hand}
+        by_hand_zone = []
+        for row in connection.execute(
+            f"""
+            SELECT shooter_hand, zone,
+                   COUNT(*) AS attempts,
+                   SUM(goal) AS goals,
+                   COALESCE(SUM(xg), 0) AS xg_sum,
+                   SUM(CASE WHEN xg IS NULL THEN 0 ELSE 1 END) AS xg_n
+            FROM shots
+            WHERE {where}
+            GROUP BY shooter_hand, zone
+            """,
+            params,
+        ):
+            hand = row["shooter_hand"] or ""
+            zone = row["zone"]
+            rate = _rate_row(
+                f"{hand}|{zone}",
+                f"{_hand_label(hand)} · {ZONE_LABELS.get(zone, zone)}",
+                row["attempts"],
+                row["goals"],
+                row["xg_sum"],
+                row["xg_n"],
+            )
+            rate["hand"] = hand
+            rate["hand_label"] = _hand_label(hand)
+            rate["zone"] = zone
+            rate["zone_label"] = ZONE_LABELS.get(zone, zone)
+            total = hand_totals.get(hand) or 0
+            rate["share"] = (row["attempts"] / total) if total else None
+            rate["off_hand"] = bool(hand and zone == OFF_HAND_CIRCLE.get(hand))
+            rate["strong_side"] = bool(hand and zone == STRONG_CIRCLE.get(hand))
+            by_hand_zone.append(rate)
+
+        def zone_sort(row: dict) -> tuple:
+            zone_rank = ZONE_ORDER.index(row["zone"]) if row["zone"] in ZONE_ORDER else 99
+            hand_rank = 0 if row["hand"] == "L" else 1 if row["hand"] == "R" else 2
+            return (hand_rank, zone_rank)
+
+        by_hand_zone.sort(key=zone_sort)
+        flank_rows = [row for row in by_hand_zone if row["zone"] in FLANK_ZONES]
+
+        hex_left = hex_bins(connection, f"{where} AND shooter_hand = 'L'", params)
+        hex_right = hex_bins(connection, f"{where} AND shooter_hand = 'R'", params)
+        left_overall = next((row for row in by_hand if row["key"] == "L"), None) or _rate_row(
+            "L", "Left shot", 0, 0, 0, 0
+        )
+        right_overall = next((row for row in by_hand if row["key"] == "R"), None) or _rate_row(
+            "R", "Right shot", 0, 0, 0, 0
+        )
+
+        players = _handedness_players(connection, where, params)
+        return {
+            "seasons": seasons,
+            "strength": strength,
+            "strength_label": STRENGTH_LABELS[strength],
+            "team": team,
+            "min_attempts": MIN_ATTEMPTS,
+            "min_hex": MIN_HEX,
+            "min_player": MIN_HAND_PLAYER,
+            "zones": [{"id": zone, "label": ZONE_LABELS[zone]} for zone in ZONE_ORDER],
+            "flank_zones": [{"id": zone, "label": ZONE_LABELS[zone]} for zone in FLANK_ZONES],
+            "overall": overall,
+            "by_hand": by_hand,
+            "by_hand_zone": by_hand_zone,
+            "by_flank": flank_rows,
+            "left": {"overall": left_overall, "hexes": hex_left, "min_hex": MIN_HEX},
+            "right": {"overall": right_overall, "hexes": hex_right, "min_hex": MIN_HEX},
+            "by_player": players,
+            "headline": _handedness_headline(
+                by_hand_zone, by_hand, overall, strength, seasons, team
+            ),
+        }
+    finally:
+        connection.close()
+
+
+def _handedness_players(connection: sqlite3.Connection, where: str, params: list) -> list[dict]:
+    teams: dict[int, dict[str, int]] = {}
+    names: dict[int, str] = {}
+    hands: dict[int, str] = {}
+    totals: dict[int, list[float]] = {}
+    flanks: dict[int, dict[str, int]] = {}
+    for row in connection.execute(
+        f"""
+        SELECT shooter_id, shooter_name, team_code, shooter_hand, zone,
+               COUNT(*) AS attempts,
+               SUM(goal) AS goals,
+               COALESCE(SUM(xg), 0) AS xg_sum,
+               SUM(CASE WHEN xg IS NULL THEN 0 ELSE 1 END) AS xg_n
+        FROM shots
+        WHERE {where} AND shooter_id IS NOT NULL
+        GROUP BY shooter_id, shooter_name, team_code, shooter_hand, zone
+        """,
+        params,
+    ):
+        shooter = int(row["shooter_id"])
+        names[shooter] = row["shooter_name"] or names.get(shooter) or f"Player {shooter}"
+        if row["shooter_hand"]:
+            hands[shooter] = row["shooter_hand"]
+        club = row["team_code"] or ""
+        team_counts = teams.setdefault(shooter, {})
+        team_counts[club] = team_counts.get(club, 0) + row["attempts"]
+        cell = totals.get(shooter)
+        if cell is None:
+            cell = [0, 0, 0.0, 0]
+            totals[shooter] = cell
+        cell[0] += row["attempts"]
+        cell[1] += row["goals"] or 0
+        cell[2] += row["xg_sum"] or 0
+        cell[3] += row["xg_n"] or 0
+        zone = row["zone"]
+        if zone in FLANK_ZONES:
+            zone_counts = flanks.setdefault(shooter, {})
+            zone_counts[zone] = zone_counts.get(zone, 0) + row["attempts"]
+    rows = []
+    for shooter, (attempts, goals, xg_sum, xg_n) in totals.items():
+        clubs = sorted(teams.get(shooter, {}).items(), key=lambda item: (-item[1], item[0]))
+        codes = [code for code, _ in clubs if code]
+        hand = hands.get(shooter, "")
+        zone_counts = flanks.get(shooter, {})
+        dominant = max(zone_counts, key=zone_counts.get) if zone_counts else ""
+        off_zone = OFF_HAND_CIRCLE.get(hand)
+        strong_zone = STRONG_CIRCLE.get(hand)
+        flank_total = sum(zone_counts.values())
+        rate = _rate_row(str(shooter), names[shooter], int(attempts), int(goals), xg_sum, int(xg_n))
+        rate["player_id"] = shooter
+        rate["team"] = codes[0] if codes else ""
+        rate["team_label"] = " / ".join(team_name(code) for code in codes[:2]) if codes else "—"
+        rate["hand"] = hand
+        rate["hand_label"] = _hand_label(hand) if hand else "Unknown"
+        rate["dominant_flank"] = dominant
+        rate["dominant_flank_label"] = ZONE_LABELS.get(dominant, "—") if dominant else "—"
+        rate["off_hand_share"] = (
+            (zone_counts.get(off_zone, 0) / attempts) if off_zone and attempts else None
+        )
+        rate["strong_share"] = (
+            (zone_counts.get(strong_zone, 0) / attempts) if strong_zone and attempts else None
+        )
+        rate["flank_attempts"] = flank_total
+        rate["geometry"] = (
+            "off-hand"
+            if dominant and off_zone and dominant == off_zone
+            else "strong side"
+            if dominant and strong_zone and dominant == strong_zone
+            else "other flank"
+            if dominant
+            else "—"
+        )
+        rate["qualified"] = attempts >= MIN_HAND_PLAYER
+        rows.append(rate)
+    rows.sort(
+        key=lambda row: (
+            0 if row["qualified"] else 1,
+            -(row["off_hand_share"] if row["off_hand_share"] is not None else -1),
+            -row["attempts"],
+        )
+    )
+    return rows

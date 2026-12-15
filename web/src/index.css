@@ -229,7 +229,8 @@ tr.picked td { box-shadow: inset 3px 0 0 var(--red); }
 
 .rink-wrap { position: relative; }
 
-#rink {
+#rink,
+.rink {
   display: block;
   width: 100%;
   height: auto;
