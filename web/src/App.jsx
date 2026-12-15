@@ -72,7 +72,8 @@ export default function App() {
       .then((data) => {
         if (cancelled) return;
         setMeta(data);
-        const ids = data.seasons.map((season) => season.id);
+        const latest = data.seasons.at(-1);
+        const ids = latest ? [latest.id] : [];
         setSeasons(ids);
         setCompareSeasons(ids);
         setPkSeasons(ids);

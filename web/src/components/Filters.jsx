@@ -16,7 +16,12 @@ export function SeasonChoices({ seasons, selected, name, onToggle }) {
     <fieldset className="season-menu">
       <legend>Seasons</legend>
       <details>
-        <summary>{summary}</summary>
+        <summary>
+          <span className="season-menu-value">{summary}</span>
+          {seasons.length > 0 && picked.length < seasons.length ? (
+            <span className="season-menu-count"> {picked.length} of {seasons.length}</span>
+          ) : null}
+        </summary>
         <div className="season-menu-panel">
           {seasons.map((season) => (
             <label key={season.id}>

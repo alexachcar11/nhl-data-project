@@ -156,21 +156,57 @@ legend {
 .season-menu details { position: relative; }
 
 .season-menu summary {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
   width: 14rem;
   max-width: 100%;
-  padding: 6px 8px;
+  padding: 6px 26px 6px 8px;
   background: var(--card);
   border: 1px solid var(--line);
   border-radius: 6px;
-  overflow: hidden;
   font-size: 0.95rem;
-  white-space: nowrap;
-  text-overflow: ellipsis;
   cursor: pointer;
   list-style: none;
 }
 
 .season-menu summary::-webkit-details-marker { display: none; }
+
+.season-menu summary::after {
+  content: "";
+  position: absolute;
+  right: 10px;
+  top: 50%;
+  width: 0;
+  height: 0;
+  margin-top: -2px;
+  border-left: 4px solid transparent;
+  border-right: 4px solid transparent;
+  border-top: 5px solid var(--muted);
+}
+
+.season-menu details[open] summary::after {
+  margin-top: -3px;
+  border-top: 0;
+  border-bottom: 5px solid var(--muted);
+}
+
+.season-menu-value {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.season-menu-count {
+  flex: none;
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
 
 .season-menu-panel {
   position: absolute;
