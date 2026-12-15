@@ -1,0 +1,229 @@
+import { useEffect, useMemo, useState } from "react";
+import { getJson, seasonQuery } from "./api.js";
+import { CompareView } from "./components/CompareView.jsx";
+import { MetricChoices, SeasonChoices, StrengthChoices, TeamSelect } from "./components/Filters.jsx";
+import { LeagueView } from "./components/LeagueView.jsx";
+import { PlayersView } from "./components/PlayersView.jsx";
+import { ShotDataView } from "./components/ShotDataView.jsx";
+
+const TABS = [
+  { id: "league", label: "League" },
+  { id: "types", label: "Shot Data" },
+  { id: "players", label: "Players" },
+  { id: "compare", label: "Compare teams" },
+];
+
+export default function App() {
+  const [tab, setTab] = useState("league");
+  const [meta, setMeta] = useState(null);
+  const [bootError, setBootError] = useState("");
+
+  const [seasons, setSeasons] = useState([]);
+  const [strength, setStrength] = useState("5v4");
+  const [team, setTeam] = useState("all");
+  const [metric, setMetric] = useState("sh");
+  const [teamSort, setTeamSort] = useState({ key: "sh_pct", direction: "desc" });
+  const [playerSort, setPlayerSort] = useState({ key: "gax", direction: "desc" });
+  const [payload, setPayload] = useState(null);
+  const [players, setPlayers] = useState(null);
+  const [status, setStatus] = useState("Loading shot data…");
+
+  const [compareSeasons, setCompareSeasons] = useState([]);
+  const [compareStrength, setCompareStrength] = useState("5v4");
+  const [teamA, setTeamA] = useState("");
+  const [teamB, setTeamB] = useState("");
+  const [compareMetric, setCompareMetric] = useState("sh");
+  const [compare, setCompare] = useState(null);
+  const [compareStatus, setCompareStatus] = useState("");
+
+  useEffect(() => {
+    let cancelled = false;
+    getJson("/api/meta")
+      .then((data) => {
+        if (cancelled) return;
+        setMeta(data);
+        const ids = data.seasons.map((season) => season.id);
+        setSeasons(ids);
+        setCompareSeasons(ids);
+      })
+      .catch((error) => {
+        if (!cancelled) setBootError(error.message);
+      });
+    return () => { cancelled = true; };
+  }, []);
+
+  useEffect(() => {
+    if (!meta) return;
+    if (seasons.length === 0) {
+      setStatus("Choose at least one season.");
+      setPayload(null);
+      setPlayers(null);
+      return;
+    }
+    let cancelled = false;
+    setStatus("Updating…");
+    const query = `seasons=${seasonQuery(seasons)}&strength=${strength}&team=${encodeURIComponent(team)}`;
+    Promise.all([
+      getJson(`/api/summary?${query}`),
+      getJson(`/api/players?${query}`),
+    ]).then(([summary, playerPayload]) => {
+      if (cancelled) return;
+      setPayload(summary);
+      setPlayers(playerPayload);
+      setStatus("");
+    }).catch((error) => {
+      if (cancelled) return;
+      setStatus(error.message);
+      setPayload(null);
+      setPlayers(null);
+    });
+    return () => { cancelled = true; };
+  }, [meta, seasons, strength, team]);
+
+  useEffect(() => {
+    if (!meta) return;
+    if (compareSeasons.length === 0) {
+      setCompare(null);
+      setCompareStatus("Choose at least one season.");
+      return;
+    }
+    if (!teamA || !teamB) {
+      setCompare(null);
+      setCompareStatus("");
+      return;
+    }
+    if (teamA === teamB) {
+      setCompare(null);
+      setCompareStatus("");
+      return;
+    }
+    let cancelled = false;
+    setCompareStatus("Updating the full rink…");
+    const url = `/api/compare?seasons=${seasonQuery(compareSeasons)}&strength=${compareStrength}&team_a=${encodeURIComponent(teamA)}&team_b=${encodeURIComponent(teamB)}`;
+    getJson(url).then((data) => {
+      if (cancelled) return;
+      setCompare(data);
+      setCompareStatus("");
+    }).catch((error) => {
+      if (!cancelled) {
+        setCompare(null);
+        setCompareStatus(error.message);
+      }
+    });
+    return () => { cancelled = true; };
+  }, [meta, compareSeasons, compareStrength, teamA, teamB]);
+
+  const present = useMemo(() => new Set((meta?.strengths || []).map((row) => row.id)), [meta]);
+  const leagueTeams = useMemo(() => {
+    if (!payload) return [];
+    return payload.by_team
+      .map((row) => ({ id: row.key, label: row.label }))
+      .sort((a, b) => a.label.localeCompare(b.label));
+  }, [payload]);
+  const compareTeams = useMemo(() => {
+    return (meta?.teams || [])
+      .map((row) => ({ id: row.id || row.key, label: row.label }))
+      .sort((a, b) => a.label.localeCompare(b.label));
+  }, [meta]);
+
+  const compareNote = !teamA || !teamB
+    ? "Pick a club for each net."
+    : teamA === teamB
+      ? "Pick two different clubs."
+      : "";
+
+  function toggleSeason(id, list, setList) {
+    setList(list.includes(id) ? list.filter((item) => item !== id) : [...list, id]);
+  }
+
+  function pickTeam(key) {
+    setTeam((current) => (current === key ? "all" : key));
+  }
+
+  return (
+    <>
+      <header className="mast">
+        <p className="kicker">NHL regular season</p>
+        <h1>Power-play shots</h1>
+        <p className="deck">Which shot types and locations score, across the league.</p>
+      </header>
+
+      <nav className="tabs" role="tablist" aria-label="Views">
+        {TABS.map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            className="tab"
+            role="tab"
+            aria-selected={tab === item.id}
+            aria-controls={`view-${item.id}`}
+            onClick={() => setTab(item.id)}
+          >
+            {item.label}
+          </button>
+        ))}
+      </nav>
+
+      {bootError ? <p className="status" role="status">{bootError}</p> : null}
+
+      {tab !== "compare" && meta ? (
+        <div id="league-shared">
+          <section className="filters" aria-label="Filters">
+            <SeasonChoices
+              seasons={meta.seasons}
+              selected={seasons}
+              name="season"
+              onToggle={(id) => toggleSeason(id, seasons, setSeasons)}
+            />
+            <StrengthChoices present={present} name="strength" value={strength} onChange={setStrength} />
+            <TeamSelect id="team" label="Team" value={team} teams={leagueTeams} allLabel="All teams" onChange={setTeam} />
+            {tab === "league" ? <MetricChoices name="metric" value={metric} onChange={setMetric} /> : null}
+          </section>
+          {status ? <p className="status" role="status">{status}</p> : null}
+          {payload && tab !== "players" ? <p className="headline">{payload.headline}</p> : null}
+        </div>
+      ) : null}
+
+      {tab === "league" && payload ? (
+        <LeagueView
+          payload={payload}
+          metric={metric}
+          team={team}
+          sort={teamSort}
+          onSort={setTeamSort}
+          onPickTeam={pickTeam}
+        />
+      ) : null}
+      {tab === "types" && payload ? <ShotDataView payload={payload} /> : null}
+      {tab === "players" && players ? (
+        <PlayersView payload={players} sort={playerSort} onSort={setPlayerSort} />
+      ) : null}
+      {tab === "compare" && meta ? (
+        <CompareView
+          metaSeasons={meta.seasons}
+          present={present}
+          seasons={compareSeasons}
+          strength={compareStrength}
+          teamA={teamA}
+          teamB={teamB}
+          teams={compareTeams}
+          metric={compareMetric}
+          status={compareStatus || (compare ? "" : compareNote)}
+          compare={compare}
+          onToggleSeason={(id) => toggleSeason(id, compareSeasons, setCompareSeasons)}
+          onStrength={setCompareStrength}
+          onTeamA={setTeamA}
+          onTeamB={setTeamB}
+          onMetric={setCompareMetric}
+        />
+      ) : null}
+
+      <footer>
+        <p>
+          Shot data courtesy of <a href="https://moneypuck.com/data.htm">MoneyPuck.com</a>, used for non-commercial research.
+          MoneyPuck’s files leave out blocked shots, so a shooting percentage here is goals divided by shots that reached or missed the net.
+        </p>
+      </footer>
+    </>
+  );
+}
