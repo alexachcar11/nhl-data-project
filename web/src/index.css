@@ -21,7 +21,7 @@ body {
   line-height: 1.45;
 }
 
-.mast, .tabs, .filters, .status, .headline, .layout, .compare-panel, .player-panel, #league-shared, footer {
+.mast, .tabs, .filters, .status, .headline, .layout, .compare-panel, .player-panel, .identity-panel, .pk-extra, #league-shared, footer {
   width: min(1120px, calc(100% - 32px));
   margin-left: auto;
   margin-right: auto;
@@ -126,7 +126,33 @@ legend {
 
 .rink-panel,
 .matrix-panel,
-.team-panel { grid-column: 1 / -1; }
+.team-panel,
+.identity-panel { grid-column: 1 / -1; }
+
+.identity-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 10px;
+  margin: 0 0 16px;
+}
+
+.identity-card {
+  padding: 12px 14px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.identity-card h3 {
+  margin: 2px 0 4px;
+  font-size: 1.02rem;
+}
+
+.identity-card p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
 
 .compare-picks {
   display: flex;
@@ -203,7 +229,8 @@ tr.picked td { box-shadow: inset 3px 0 0 var(--red); }
 
 .rink-wrap { position: relative; }
 
-#rink {
+#rink,
+.rink {
   display: block;
   width: 100%;
   height: auto;

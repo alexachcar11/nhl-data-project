@@ -47,6 +47,16 @@ COLUMN_CANDIDATES = {
     "away_code": ("awayTeamCode",),
     "shooter_id": ("shooterPlayerId",),
     "shooter_name": ("shooterName",),
+    "shooter_hand": ("shooterLeftRight", "shooterHand", "shooterHandedness"),
+    "shooter_position": ("playerPositionThatDidEvent", "shooterPosition", "playerPosition"),
+    "shot_rebound": ("shotRebound",),
+    "shot_rush": ("shotRush",),
+    "time_since_last_event": ("timeSinceLastEvent",),
+    "last_event_category": ("lastEventCategory",),
+    "last_event_shot": ("lastEventShot",),
+    "period": ("period",),
+    "period_time": ("time",),
+    "time_remaining": ("timeRemaining", "timeLeft"),
 }
 
 REQUIRED = (
@@ -68,17 +78,23 @@ REQUIRED = (
 SHOT_EVENTS = {"SHOT", "GOAL", "MISS"}
 INSERT_SQL = """
 INSERT INTO shots (
-    season, game_id, team_code, shooter_id, shooter_name, goal, shot_type, x, y, xg,
-    is_power_play, strength, zone, shooting_skaters, defending_skaters
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    season, game_id, team_code, opponent_code, shooter_id, shooter_name, shooter_hand, shooter_position,
+    goal, shot_type, x, y, xg,
+    is_power_play, strength, zone, shooting_skaters, defending_skaters,
+    shot_rebound, shot_rush, time_since_last_event, last_event_category, last_event_shot,
+    period, period_time, time_remaining, sequence_bucket, timing_bucket
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 """
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS shots (
     season INTEGER NOT NULL,
     game_id INTEGER,
     team_code TEXT,
+    opponent_code TEXT,
     shooter_id INTEGER,
     shooter_name TEXT,
+    shooter_hand TEXT,
+    shooter_position TEXT,
     goal INTEGER NOT NULL,
     shot_type TEXT NOT NULL,
     x REAL NOT NULL,
@@ -88,7 +104,17 @@ CREATE TABLE IF NOT EXISTS shots (
     strength TEXT,
     zone TEXT NOT NULL,
     shooting_skaters INTEGER,
-    defending_skaters INTEGER
+    defending_skaters INTEGER,
+    shot_rebound INTEGER,
+    shot_rush INTEGER,
+    time_since_last_event REAL,
+    last_event_category TEXT,
+    last_event_shot INTEGER,
+    period INTEGER,
+    period_time REAL,
+    time_remaining REAL,
+    sequence_bucket TEXT,
+    timing_bucket TEXT
 );
 CREATE TABLE IF NOT EXISTS ingest_meta (
     season INTEGER PRIMARY KEY,
@@ -98,6 +124,7 @@ CREATE TABLE IF NOT EXISTS ingest_meta (
 );
 CREATE INDEX IF NOT EXISTS idx_pp ON shots (is_power_play, season, strength, team_code);
 CREATE INDEX IF NOT EXISTS idx_pp_shooter ON shots (is_power_play, season, shooter_id);
+CREATE INDEX IF NOT EXISTS idx_pp_pk ON shots (is_power_play, season, strength, opponent_code);
 """
 
 
@@ -160,6 +187,23 @@ def shooting_club(row: dict[str, str], columns: dict[str, str], side: str) -> st
     return ""
 
 
+def opponent_club(row: dict[str, str], columns: dict[str, str], side: str) -> str:
+    """Defending club: the other side of a home/away shot."""
+    key = "away_code" if side == "HOME" else "home_code"
+    if key in columns:
+        code = (row.get(columns[key]) or "").strip().upper()
+        if code and code not in {"HOME", "AWAY"}:
+            return code
+    shooter = shooting_club(row, columns, side)
+    home = (row.get(columns["home_code"]) or "").strip().upper() if "home_code" in columns else ""
+    away = (row.get(columns["away_code"]) or "").strip().upper() if "away_code" in columns else ""
+    if shooter and shooter == home:
+        return away
+    if shooter and shooter == away:
+        return home
+    return ""
+
+
 def as_int(value: str | None) -> int:
     if value is None or value == "":
         return 0
@@ -170,6 +214,80 @@ def as_float(value: str | None) -> float | None:
     if value is None or value == "":
         return None
     return float(value)
+
+
+def normalize_hand(value: str | None) -> str | None:
+    if value is None or not str(value).strip():
+        return None
+    token = str(value).strip().upper()
+    if token in {"L", "LEFT"}:
+        return "L"
+    if token in {"R", "RIGHT"}:
+        return "R"
+    return None
+
+
+def optional_int(row: dict[str, str], columns: dict[str, str], key: str) -> int | None:
+    if key not in columns:
+        return None
+    raw = row.get(columns[key])
+    if raw is None or raw == "":
+        return None
+    return as_int(raw)
+
+
+def optional_float(row: dict[str, str], columns: dict[str, str], key: str) -> float | None:
+    if key not in columns:
+        return None
+    return as_float(row.get(columns[key]))
+
+
+def optional_text(row: dict[str, str], columns: dict[str, str], key: str) -> str | None:
+    if key not in columns:
+        return None
+    text = (row.get(columns[key]) or "").strip()
+    return text or None
+
+
+def truthy_flag(value: int | None) -> bool:
+    return bool(value)
+
+
+def classify_sequence(
+    rebound: int | None,
+    rush: int | None,
+    last_event: str | None,
+    gap: float | None,
+) -> str:
+    """Bucket unblocked shots by how the look developed.
+
+    Priority (MoneyPuck flags first, then a simple last-event fallback):
+    1. rebound — shotRebound is 1
+    2. rush — shotRush is 1 and the shot is not already a rebound
+    3. set — everything else, including faceoffs/passes with a pause to set up
+    """
+    if truthy_flag(rebound):
+        return "rebound"
+    if truthy_flag(rush):
+        return "rush"
+    category = (last_event or "").upper()
+    # After a stoppage or a completed pass with time to organize, treat as set play.
+    if category in {"FAC", "FACEOFF", "STOP"} and (gap is None or gap >= 3):
+        return "set"
+    return "set"
+
+
+def classify_timing(period_time: float | None, time_remaining: float | None) -> str | None:
+    """Early vs late in the period. Periods are 20 minutes; OT is ignored as late if clock is short.
+
+    Prefer elapsed `time` (seconds into the period). Fall back to time remaining.
+    """
+    elapsed = period_time
+    if elapsed is None and time_remaining is not None:
+        elapsed = 1200.0 - time_remaining
+    if elapsed is None:
+        return None
+    return "early" if elapsed < 600 else "late"
 
 
 def load_zip(connection: sqlite3.Connection, path: Path) -> tuple[int, int]:
@@ -215,13 +333,31 @@ def load_zip(connection: sqlite3.Connection, path: Path) -> tuple[int, int]:
                 shooter_name = (
                     (row.get(columns["shooter_name"]) or "").strip() if "shooter_name" in columns else ""
                 )
+                shooter_hand = (
+                    normalize_hand(row.get(columns["shooter_hand"])) if "shooter_hand" in columns else None
+                )
+                shooter_position = None
+                if "shooter_position" in columns:
+                    raw_pos = (row.get(columns["shooter_position"]) or "").strip().upper()
+                    shooter_position = raw_pos or None
+                rebound = optional_int(row, columns, "shot_rebound")
+                rush = optional_int(row, columns, "shot_rush")
+                gap = optional_float(row, columns, "time_since_last_event")
+                last_event = optional_text(row, columns, "last_event_category")
+                last_shot = optional_int(row, columns, "last_event_shot")
+                period = optional_int(row, columns, "period")
+                period_time = optional_float(row, columns, "period_time")
+                remaining = optional_float(row, columns, "time_remaining")
                 batch.append(
                     (
                         as_int(row.get(columns["season"])),
                         as_int(row.get(columns["game_id"])) if "game_id" in columns else None,
                         shooting_club(row, columns, team),
+                        opponent_club(row, columns, team),
                         shooter_id,
                         shooter_name or None,
+                        shooter_hand,
+                        shooter_position,
                         goal,
                         shot_type,
                         x,
@@ -232,6 +368,16 @@ def load_zip(connection: sqlite3.Connection, path: Path) -> tuple[int, int]:
                         zone_for(x, y),
                         shooting,
                         defending,
+                        rebound,
+                        rush,
+                        gap,
+                        last_event,
+                        last_shot,
+                        period,
+                        period_time,
+                        remaining,
+                        classify_sequence(rebound, rush, last_event, gap),
+                        classify_timing(period_time, remaining),
                     )
                 )
                 kept += 1
@@ -254,8 +400,9 @@ def connect_db() -> sqlite3.Connection:
     ).fetchone()
     if existing:
         columns = {row[1] for row in connection.execute("PRAGMA table_info(shots)")}
-        if "shooter_id" not in columns:
-            print("Rebuilding the shot table so it can store shooters.")
+        needed = {"shooter_id", "shooter_hand", "shot_rebound", "sequence_bucket", "opponent_code"}
+        if not needed.issubset(columns):
+            print("Rebuilding the shot table so it can store handedness, sequence, and defending teams.")
             connection.execute("DROP TABLE shots")
             connection.execute("DELETE FROM ingest_meta")
             connection.commit()
