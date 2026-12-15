@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { getJson, seasonQuery } from "./api.js";
 import { CompareView } from "./components/CompareView.jsx";
 import { MetricChoices, SeasonChoices, StrengthChoices, TeamSelect } from "./components/Filters.jsx";
+import { IdentityView } from "./components/IdentityView.jsx";
 import { LeagueView } from "./components/LeagueView.jsx";
 import { PlayersView } from "./components/PlayersView.jsx";
 import { ShotDataView } from "./components/ShotDataView.jsx";
@@ -9,6 +10,7 @@ import { ShotDataView } from "./components/ShotDataView.jsx";
 const TABS = [
   { id: "league", label: "League" },
   { id: "types", label: "Shot Data" },
+  { id: "identity", label: "Identity" },
   { id: "players", label: "Players" },
   { id: "compare", label: "Compare teams" },
 ];
@@ -26,6 +28,8 @@ export default function App() {
   const [playerSort, setPlayerSort] = useState({ key: "gax", direction: "desc" });
   const [payload, setPayload] = useState(null);
   const [players, setPlayers] = useState(null);
+  const [identity, setIdentity] = useState(null);
+  const [identitySort, setIdentitySort] = useState({ key: "zone_share_delta", direction: "desc" });
   const [status, setStatus] = useState("Loading shot data…");
 
   const [compareSeasons, setCompareSeasons] = useState([]);
@@ -58,6 +62,7 @@ export default function App() {
       setStatus("Choose at least one season.");
       setPayload(null);
       setPlayers(null);
+      setIdentity(null);
       return;
     }
     let cancelled = false;
@@ -66,16 +71,19 @@ export default function App() {
     Promise.all([
       getJson(`/api/summary?${query}`),
       getJson(`/api/players?${query}`),
-    ]).then(([summary, playerPayload]) => {
+      getJson(`/api/identity?${query}`),
+    ]).then(([summary, playerPayload, identityPayload]) => {
       if (cancelled) return;
       setPayload(summary);
       setPlayers(playerPayload);
+      setIdentity(identityPayload);
       setStatus("");
     }).catch((error) => {
       if (cancelled) return;
       setStatus(error.message);
       setPayload(null);
       setPlayers(null);
+      setIdentity(null);
     });
     return () => { cancelled = true; };
   }, [meta, seasons, strength, team]);
@@ -180,7 +188,8 @@ export default function App() {
             {tab === "league" ? <MetricChoices name="metric" value={metric} onChange={setMetric} /> : null}
           </section>
           {status ? <p className="status" role="status">{status}</p> : null}
-          {payload && tab !== "players" ? <p className="headline">{payload.headline}</p> : null}
+          {tab === "identity" && identity ? <p className="headline">{identity.headline}</p> : null}
+          {payload && tab !== "players" && tab !== "identity" ? <p className="headline">{payload.headline}</p> : null}
         </div>
       ) : null}
 
@@ -195,6 +204,15 @@ export default function App() {
         />
       ) : null}
       {tab === "types" && payload ? <ShotDataView payload={payload} /> : null}
+      {tab === "identity" && identity ? (
+        <IdentityView
+          payload={identity}
+          team={team}
+          teamSort={identitySort}
+          onTeamSort={setIdentitySort}
+          onPickTeam={pickTeam}
+        />
+      ) : null}
       {tab === "players" && players ? (
         <PlayersView payload={players} sort={playerSort} onSort={setPlayerSort} />
       ) : null}

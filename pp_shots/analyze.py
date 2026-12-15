@@ -328,6 +328,58 @@ def compare(seasons: list[int], strength: str, team_a: str, team_b: str) -> dict
         connection.close()
 
 
+def _team_rates(connection: sqlite3.Connection, where: str, params: list) -> list[dict]:
+    return _sort_rates(
+        [
+            _rate_row(
+                row["bucket"] or "",
+                team_name(row["bucket"]),
+                row["attempts"],
+                row["goals"],
+                row["xg_sum"],
+                row["xg_n"],
+            )
+            for row in _grouped(connection, where, params, "team_code")
+        ]
+    )
+
+
+def _type_rates(connection: sqlite3.Connection, where: str, params: list) -> list[dict]:
+    return _sort_rates(
+        [
+            _rate_row(
+                row["bucket"] or "UNKNOWN",
+                pretty_shot_type(row["bucket"]),
+                row["attempts"],
+                row["goals"],
+                row["xg_sum"],
+                row["xg_n"],
+            )
+            for row in _grouped(connection, where, params, "shot_type")
+        ]
+    )
+
+
+def _zone_rates(connection: sqlite3.Connection, where: str, params: list) -> list[dict]:
+    by_zone = []
+    zone_rows = {row["bucket"]: row for row in _grouped(connection, where, params, "zone")}
+    for zone in ZONE_ORDER:
+        row = zone_rows.get(zone)
+        if row is None:
+            continue
+        by_zone.append(
+            _rate_row(
+                zone,
+                ZONE_LABELS[zone],
+                row["attempts"],
+                row["goals"],
+                row["xg_sum"],
+                row["xg_n"],
+            )
+        )
+    return by_zone
+
+
 def summary(seasons: list[int], strength: str, team: str = "all") -> dict:
     if strength not in STRENGTH_LABELS:
         raise ValueError(f"Unknown strength: {strength}")
@@ -335,51 +387,10 @@ def summary(seasons: list[int], strength: str, team: str = "all") -> dict:
     try:
         league_where, league_params = _filters(seasons, strength)
         where, params = _filters(seasons, strength, team)
-        by_team = _sort_rates(
-            [
-                _rate_row(
-                    row["bucket"] or "",
-                    team_name(row["bucket"]),
-                    row["attempts"],
-                    row["goals"],
-                    row["xg_sum"],
-                    row["xg_n"],
-                )
-                for row in _grouped(connection, league_where, league_params, "team_code")
-            ]
-        )
+        by_team = _team_rates(connection, league_where, league_params)
         overall = _overall(connection, where, params, "all", "All shots")
-        by_type = _sort_rates(
-            [
-                _rate_row(
-                    row["bucket"] or "UNKNOWN",
-                    pretty_shot_type(row["bucket"]),
-                    row["attempts"],
-                    row["goals"],
-                    row["xg_sum"],
-                    row["xg_n"],
-                )
-                for row in _grouped(connection, where, params, "shot_type")
-            ]
-        )
-        by_zone = []
-        zone_rows = {
-            row["bucket"]: row for row in _grouped(connection, where, params, "zone")
-        }
-        for zone in ZONE_ORDER:
-            row = zone_rows.get(zone)
-            if row is None:
-                continue
-            by_zone.append(
-                _rate_row(
-                    zone,
-                    ZONE_LABELS[zone],
-                    row["attempts"],
-                    row["goals"],
-                    row["xg_sum"],
-                    row["xg_n"],
-                )
-            )
+        by_type = _type_rates(connection, where, params)
+        by_zone = _zone_rates(connection, where, params)
         by_type_zone = []
         for row in connection.execute(
             f"""
@@ -503,6 +514,189 @@ def _signed(value: float | None) -> str:
     if value is None:
         return "n/a"
     return f"{value:+.1f}"
+
+
+def _possessive(name: str) -> str:
+    if not name:
+        return "This team's"
+    return f"{name}'" if name.endswith("s") else f"{name}'s"
+
+
+def _identity_slug(label: str) -> str:
+    return label.lower().replace(" ", "-")
+
+
+def _share_map(rows: list[dict], total: int) -> dict[str, float]:
+    if not total:
+        return {row["key"]: 0.0 for row in rows}
+    return {row["key"]: row["attempts"] / total for row in rows}
+
+
+def _annotate_shares(rows: list[dict], total: int, league: dict[str, float]) -> list[dict]:
+    annotated = []
+    for row in rows:
+        item = dict(row)
+        share = (row["attempts"] / total) if total else None
+        league_share = league.get(row["key"], 0.0)
+        item["share"] = share
+        item["league_share"] = league_share
+        item["share_delta"] = (share - league_share) if share is not None else None
+        annotated.append(item)
+    return annotated
+
+
+def _primary_row(rows: list[dict], skip: set[str]) -> dict | None:
+    usable = [row for row in rows if row["attempts"] and row["key"] not in skip]
+    if not usable:
+        usable = [row for row in rows if row["attempts"]]
+    if not usable:
+        return None
+    return max(usable, key=lambda row: (row["share"] if row["share"] is not None else -1, row["attempts"]))
+
+
+def _identity_sentence(
+    subject: str,
+    strength: str,
+    zone_row: dict | None,
+    type_row: dict | None,
+    overall: dict,
+) -> str:
+    strength_name = STRENGTH_LABELS.get(strength, strength)
+    if not overall["attempts"]:
+        return f"{subject} has no unblocked {strength_name.lower()} shots in this sample."
+    if zone_row is None or type_row is None:
+        return (
+            f"{_possessive(subject)} {strength_name.lower()} mix is too thin to label "
+            f"({overall['attempts']:,} unblocked shots)."
+        )
+    zone_slug = _identity_slug(zone_row["label"])
+    type_slug = _identity_slug(type_row["label"])
+    gax_text = _signed(zone_row["gax"]) if zone_row["gax"] is not None else "n/a"
+    return (
+        f"{_possessive(subject)} {strength_name.lower()} is a {zone_slug} / {type_slug} unit; "
+        f"they take {_pct(zone_row['share'])} of unblocked PP shots from the {zone_row['label'].lower()} "
+        f"(league {_pct(zone_row['league_share'])}) and finish {gax_text} GAx there."
+    )
+
+
+def _fingerprint(
+    key: str,
+    label: str,
+    overall: dict,
+    zones: list[dict],
+    types: list[dict],
+    strength: str,
+    min_attempts: int,
+) -> dict:
+    zone_row = _primary_row(zones, {"other", "UNKNOWN", ""})
+    type_row = _primary_row(types, {"UNKNOWN", ""})
+    row = {
+        "key": key,
+        "label": label,
+        "attempts": overall["attempts"],
+        "goals": overall["goals"],
+        "sh_pct": overall["sh_pct"],
+        "mean_xg": overall["mean_xg"],
+        "gax": overall["gax"],
+        "qualified": overall["attempts"] >= min_attempts,
+        "primary_zone": zone_row["key"] if zone_row else None,
+        "primary_zone_label": zone_row["label"] if zone_row else None,
+        "zone_share": zone_row["share"] if zone_row else None,
+        "zone_league_share": zone_row["league_share"] if zone_row else None,
+        "zone_share_delta": zone_row["share_delta"] if zone_row else None,
+        "zone_sh_pct": zone_row["sh_pct"] if zone_row else None,
+        "zone_gax": zone_row["gax"] if zone_row else None,
+        "primary_type": type_row["key"] if type_row else None,
+        "primary_type_label": type_row["label"] if type_row else None,
+        "type_share": type_row["share"] if type_row else None,
+        "type_league_share": type_row["league_share"] if type_row else None,
+        "type_share_delta": type_row["share_delta"] if type_row else None,
+        "type_sh_pct": type_row["sh_pct"] if type_row else None,
+        "type_gax": type_row["gax"] if type_row else None,
+        "identity": _identity_sentence(label, strength, zone_row, type_row, overall),
+    }
+    return row
+
+
+def identity(seasons: list[int], strength: str, team: str = "all") -> dict:
+    """Where clubs shoot from and what they shoot, versus the league mix."""
+    if strength not in STRENGTH_LABELS:
+        raise ValueError(f"Unknown strength: {strength}")
+    connection = connect()
+    try:
+        league_where, league_params = _filters(seasons, strength)
+        league_overall = _overall(connection, league_where, league_params, "league", "League")
+        league_total = league_overall["attempts"]
+        league_zones = _annotate_shares(
+            _zone_rates(connection, league_where, league_params),
+            league_total,
+            {},
+        )
+        league_types = _annotate_shares(
+            _type_rates(connection, league_where, league_params),
+            league_total,
+            {},
+        )
+        zone_league = _share_map(league_zones, league_total)
+        type_league = _share_map(league_types, league_total)
+        for row in league_zones:
+            row["league_share"] = zone_league.get(row["key"], 0.0)
+            row["share_delta"] = 0.0 if row["share"] is not None else None
+        for row in league_types:
+            row["league_share"] = type_league.get(row["key"], 0.0)
+            row["share_delta"] = 0.0 if row["share"] is not None else None
+
+        by_team = []
+        for club in _team_rates(connection, league_where, league_params):
+            if not club["key"]:
+                continue
+            where, params = _filters(seasons, strength, club["key"])
+            zones = _annotate_shares(_zone_rates(connection, where, params), club["attempts"], zone_league)
+            types = _annotate_shares(_type_rates(connection, where, params), club["attempts"], type_league)
+            by_team.append(
+                _fingerprint(club["key"], club["label"], club, zones, types, strength, MIN_ATTEMPTS)
+            )
+        by_team.sort(
+            key=lambda row: (
+                0 if row["qualified"] else 1,
+                -(row["zone_share_delta"] if row["zone_share_delta"] is not None else float("-inf")),
+                -row["attempts"],
+            )
+        )
+
+        picked = next((row for row in by_team if team != "all" and row["key"] == team), None)
+        if picked:
+            headline = picked["identity"]
+        else:
+            zone_row = _primary_row(league_zones, {"other", "UNKNOWN", ""})
+            type_row = _primary_row(league_types, {"UNKNOWN", ""})
+            strength_name = STRENGTH_LABELS.get(strength, strength)
+            if zone_row and type_row and league_overall["attempts"]:
+                headline = (
+                    f"League {strength_name.lower()} is a {_identity_slug(zone_row['label'])} / "
+                    f"{_identity_slug(type_row['label'])} mix; clubs take {_pct(zone_row['share'])} of "
+                    f"unblocked PP shots from the {zone_row['label'].lower()} and "
+                    f"{_pct(type_row['share'])} are {type_row['label'].lower()}s."
+                )
+            else:
+                headline = _identity_sentence("The league", strength, zone_row, type_row, league_overall)
+
+        return {
+            "seasons": seasons,
+            "strength": strength,
+            "strength_label": STRENGTH_LABELS[strength],
+            "team": team,
+            "min_attempts": MIN_ATTEMPTS,
+            "league": {
+                "overall": league_overall,
+                "by_zone": league_zones,
+                "by_type": league_types,
+            },
+            "by_team": by_team,
+            "headline": headline,
+        }
+    finally:
+        connection.close()
 
 
 def players(seasons: list[int], strength: str, team: str = "all") -> dict:
