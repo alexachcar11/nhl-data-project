@@ -4,12 +4,14 @@ import { CompareView } from "./components/CompareView.jsx";
 import { MetricChoices, SeasonChoices, StrengthChoices, TeamSelect } from "./components/Filters.jsx";
 import { LeagueView } from "./components/LeagueView.jsx";
 import { PlayersView } from "./components/PlayersView.jsx";
+import { RegressView } from "./components/RegressView.jsx";
 import { ShotDataView } from "./components/ShotDataView.jsx";
 
 const TABS = [
   { id: "league", label: "League" },
   { id: "types", label: "Shot Data" },
   { id: "players", label: "Players" },
+  { id: "regress", label: "Regression" },
   { id: "compare", label: "Compare teams" },
 ];
 
@@ -24,8 +26,11 @@ export default function App() {
   const [metric, setMetric] = useState("sh");
   const [teamSort, setTeamSort] = useState({ key: "sh_pct", direction: "desc" });
   const [playerSort, setPlayerSort] = useState({ key: "gax", direction: "desc" });
+  const [regressMode, setRegressMode] = useState("hottest");
+  const [regressSort, setRegressSort] = useState({ key: "shrunken_residual", direction: "desc" });
   const [payload, setPayload] = useState(null);
   const [players, setPlayers] = useState(null);
+  const [regress, setRegress] = useState(null);
   const [status, setStatus] = useState("Loading shot data…");
 
   const [compareSeasons, setCompareSeasons] = useState([]);
@@ -58,6 +63,7 @@ export default function App() {
       setStatus("Choose at least one season.");
       setPayload(null);
       setPlayers(null);
+      setRegress(null);
       return;
     }
     let cancelled = false;
@@ -66,19 +72,22 @@ export default function App() {
     Promise.all([
       getJson(`/api/summary?${query}`),
       getJson(`/api/players?${query}`),
-    ]).then(([summary, playerPayload]) => {
+      getJson(`/api/regress?${query}&mode=${regressMode}`),
+    ]).then(([summary, playerPayload, regressPayload]) => {
       if (cancelled) return;
       setPayload(summary);
       setPlayers(playerPayload);
+      setRegress(regressPayload);
       setStatus("");
     }).catch((error) => {
       if (cancelled) return;
       setStatus(error.message);
       setPayload(null);
       setPlayers(null);
+      setRegress(null);
     });
     return () => { cancelled = true; };
-  }, [meta, seasons, strength, team]);
+  }, [meta, seasons, strength, team, regressMode]);
 
   useEffect(() => {
     if (!meta) return;
@@ -180,7 +189,7 @@ export default function App() {
             {tab === "league" ? <MetricChoices name="metric" value={metric} onChange={setMetric} /> : null}
           </section>
           {status ? <p className="status" role="status">{status}</p> : null}
-          {payload && tab !== "players" ? <p className="headline">{payload.headline}</p> : null}
+          {payload && tab !== "players" && tab !== "regress" ? <p className="headline">{payload.headline}</p> : null}
         </div>
       ) : null}
 
@@ -197,6 +206,21 @@ export default function App() {
       {tab === "types" && payload ? <ShotDataView payload={payload} /> : null}
       {tab === "players" && players ? (
         <PlayersView payload={players} sort={playerSort} onSort={setPlayerSort} />
+      ) : null}
+      {tab === "regress" && regress ? (
+        <RegressView
+          payload={regress}
+          sort={regressSort}
+          onSort={setRegressSort}
+          mode={regressMode}
+          onMode={(next) => {
+            setRegressMode(next);
+            setRegressSort({
+              key: "shrunken_residual",
+              direction: next === "hottest" ? "desc" : "asc",
+            });
+          }}
+        />
       ) : null}
       {tab === "compare" && meta ? (
         <CompareView
