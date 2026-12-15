@@ -25,6 +25,18 @@ STRENGTH_LABELS = {
     "all": "All power plays",
 }
 
+SEQUENCE_ORDER = ("rebound", "rush", "set")
+SEQUENCE_LABELS = {
+    "rebound": "Rebound",
+    "rush": "Rush",
+    "set": "Set play",
+}
+TIMING_ORDER = ("early", "late")
+TIMING_LABELS = {
+    "early": "Early in period",
+    "late": "Late in period",
+}
+
 def team_name(code: str | None) -> str:
     if not code:
         return "Unknown"
@@ -116,7 +128,15 @@ def _filters(seasons: list[int], strength: str, team: str | None = None) -> tupl
     return sql, params
 
 
-def _rate_row(key: str, label: str, attempts: int, goals: int, xg_sum: float, xg_n: int) -> dict:
+def _rate_row(
+    key: str,
+    label: str,
+    attempts: int,
+    goals: int,
+    xg_sum: float,
+    xg_n: int,
+    share_of: int | None = None,
+) -> dict:
     mean_xg = (xg_sum / xg_n) if xg_n else None
     gax = (goals - xg_sum) if xg_n else None
     return {
@@ -127,6 +147,7 @@ def _rate_row(key: str, label: str, attempts: int, goals: int, xg_sum: float, xg
         "sh_pct": (goals / attempts) if attempts else None,
         "mean_xg": mean_xg,
         "gax": gax,
+        "share": (attempts / share_of) if share_of else None,
         "qualified": attempts >= MIN_ATTEMPTS,
     }
 
@@ -433,6 +454,143 @@ def summary(seasons: list[int], strength: str, team: str = "all") -> dict:
             "by_type_zone": by_type_zone,
             "hexes": hex_bins(connection, where, params),
             "headline": _headline(by_type, by_type_zone, overall, strength, seasons, team),
+        }
+    finally:
+        connection.close()
+
+
+def _sequence_headline(by_sequence: list[dict], overall: dict, strength: str, seasons: list[int], team: str | None) -> str:
+    span = _season_span(seasons)
+    strength_name = STRENGTH_LABELS.get(strength, strength)
+    club = f"For {team_name(team)}, " if team and team != "all" else ""
+    if overall["attempts"] == 0:
+        subject = f"for {team_name(team)} " if team and team != "all" else ""
+        return f"No {strength_name.lower()} shots {subject}in {span}."
+    by_key = {row["key"]: row for row in by_sequence}
+    rebound = by_key.get("rebound")
+    set_play = by_key.get("set")
+    rush = by_key.get("rush")
+    if rebound and set_play and rebound["attempts"] and set_play["attempts"]:
+        lead = "on" if club else "On"
+        sentence = (
+            f"{club}{lead} the {strength_name.lower()} in {span}, rebound looks convert at "
+            f"{_pct(rebound['sh_pct'])} (n={rebound['attempts']:,}) versus set plays at "
+            f"{_pct(set_play['sh_pct'])} (n={set_play['attempts']:,})."
+        )
+        if rush and rush["attempts"]:
+            sentence += f" Rush-ish shots are {_pct(rush['sh_pct'])} on {rush['attempts']:,} attempts."
+        sentence += " Blocked shots are not in this file, so these are shots that reached or missed the net."
+        return sentence
+    return (
+        f"{span}, {strength_name.lower()}: {overall['attempts']:,} unblocked shots scored at "
+        f"{_pct(overall['sh_pct'])}. Sequence flags are missing or too thin to split rebound vs set play."
+    )
+
+
+def sequence(seasons: list[int], strength: str, team: str = "all") -> dict:
+    if strength not in STRENGTH_LABELS:
+        raise ValueError(f"Unknown strength: {strength}")
+    connection = connect()
+    try:
+        columns = {row[1] for row in connection.execute("PRAGMA table_info(shots)")}
+        if "sequence_bucket" not in columns:
+            raise ValueError("Restart the server to reload shot files with sequence fields.")
+        where, params = _filters(seasons, strength, team)
+        overall = _overall(connection, where, params, "all", "All shots")
+        total = overall["attempts"]
+        seq_rows = {
+            row["bucket"]: row for row in _grouped(connection, where, params, "sequence_bucket")
+        }
+        by_sequence = []
+        for key in SEQUENCE_ORDER:
+            row = seq_rows.get(key)
+            if row is None:
+                continue
+            by_sequence.append(
+                _rate_row(
+                    key,
+                    SEQUENCE_LABELS.get(key, key),
+                    row["attempts"],
+                    row["goals"],
+                    row["xg_sum"],
+                    row["xg_n"],
+                    share_of=total,
+                )
+            )
+        for key, row in seq_rows.items():
+            if key in SEQUENCE_ORDER or not key:
+                continue
+            by_sequence.append(
+                _rate_row(
+                    key,
+                    key,
+                    row["attempts"],
+                    row["goals"],
+                    row["xg_sum"],
+                    row["xg_n"],
+                    share_of=total,
+                )
+            )
+        by_sequence_zone = []
+        for row in connection.execute(
+            f"""
+            SELECT sequence_bucket, zone,
+                   COUNT(*) AS attempts,
+                   SUM(goal) AS goals,
+                   COALESCE(SUM(xg), 0) AS xg_sum,
+                   SUM(CASE WHEN xg IS NULL THEN 0 ELSE 1 END) AS xg_n
+            FROM shots
+            WHERE {where}
+            GROUP BY sequence_bucket, zone
+            """,
+            params,
+        ):
+            rate = _rate_row(
+                f"{row['sequence_bucket']}|{row['zone']}",
+                SEQUENCE_LABELS.get(row["sequence_bucket"], row["sequence_bucket"] or ""),
+                row["attempts"],
+                row["goals"],
+                row["xg_sum"],
+                row["xg_n"],
+                share_of=total,
+            )
+            rate["sequence"] = row["sequence_bucket"]
+            rate["sequence_label"] = SEQUENCE_LABELS.get(row["sequence_bucket"], row["sequence_bucket"])
+            rate["zone"] = row["zone"]
+            rate["zone_label"] = ZONE_LABELS.get(row["zone"], row["zone"])
+            by_sequence_zone.append(rate)
+        by_timing = []
+        if "timing_bucket" in columns:
+            timing_rows = {
+                row["bucket"]: row for row in _grouped(connection, where, params, "timing_bucket")
+            }
+            for key in TIMING_ORDER:
+                row = timing_rows.get(key)
+                if row is None:
+                    continue
+                by_timing.append(
+                    _rate_row(
+                        key,
+                        TIMING_LABELS[key],
+                        row["attempts"],
+                        row["goals"],
+                        row["xg_sum"],
+                        row["xg_n"],
+                        share_of=total,
+                    )
+                )
+        return {
+            "seasons": seasons,
+            "strength": strength,
+            "strength_label": STRENGTH_LABELS[strength],
+            "team": team,
+            "min_attempts": MIN_ATTEMPTS,
+            "zones": [{"id": zone, "label": ZONE_LABELS[zone]} for zone in ZONE_ORDER],
+            "overall": overall,
+            "by_sequence": by_sequence,
+            "by_sequence_zone": by_sequence_zone,
+            "by_timing": by_timing,
+            "headline": _sequence_headline(by_sequence, overall, strength, seasons, team),
         }
     finally:
         connection.close()

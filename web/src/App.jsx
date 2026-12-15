@@ -7,6 +7,7 @@ import { LeagueView } from "./components/LeagueView.jsx";
 import { HandednessView } from "./components/HandednessView.jsx";
 import { PlayersView } from "./components/PlayersView.jsx";
 import { RegressView } from "./components/RegressView.jsx";
+import { SequenceView } from "./components/SequenceView.jsx";
 import { ShotDataView } from "./components/ShotDataView.jsx";
 
 const TABS = [
@@ -14,6 +15,7 @@ const TABS = [
   { id: "types", label: "Shot Data" },
   { id: "identity", label: "Identity" },
   { id: "handedness", label: "Handedness" },
+  { id: "sequence", label: "Sequence" },
   { id: "players", label: "Players" },
   { id: "regress", label: "Regression" },
   { id: "compare", label: "Compare teams" },
@@ -34,6 +36,7 @@ export default function App() {
   const [regressSort, setRegressSort] = useState({ key: "shrunken_residual", direction: "desc" });
   const [handSort, setHandSort] = useState({ key: "off_hand_share", direction: "desc" });
   const [payload, setPayload] = useState(null);
+  const [sequence, setSequence] = useState(null);
   const [players, setPlayers] = useState(null);
   const [identity, setIdentity] = useState(null);
   const [identitySort, setIdentitySort] = useState({ key: "zone_share_delta", direction: "desc" });
@@ -70,6 +73,7 @@ export default function App() {
     if (seasons.length === 0) {
       setStatus("Choose at least one season.");
       setPayload(null);
+      setSequence(null);
       setPlayers(null);
       setIdentity(null);
       setRegress(null);
@@ -85,18 +89,21 @@ export default function App() {
       getJson(`/api/identity?${query}`),
       getJson(`/api/regress?${query}&mode=${regressMode}`),
       getJson(`/api/handedness?${query}`),
-    ]).then(([summary, playerPayload, identityPayload, regressPayload, handPayload]) => {
+      getJson(`/api/sequence?${query}`),
+    ]).then(([summary, playerPayload, identityPayload, regressPayload, handPayload, sequencePayload]) => {
       if (cancelled) return;
       setPayload(summary);
       setPlayers(playerPayload);
       setIdentity(identityPayload);
       setRegress(regressPayload);
       setHandedness(handPayload);
+      setSequence(sequencePayload);
       setStatus("");
     }).catch((error) => {
       if (cancelled) return;
       setStatus(error.message);
       setPayload(null);
+      setSequence(null);
       setPlayers(null);
       setIdentity(null);
       setRegress(null);
@@ -207,7 +214,8 @@ export default function App() {
           {status ? <p className="status" role="status">{status}</p> : null}
           {tab === "identity" && identity ? <p className="headline">{identity.headline}</p> : null}
           {tab === "handedness" && handedness ? <p className="headline">{handedness.headline}</p> : null}
-          {payload && tab !== "players" && tab !== "identity" && tab !== "regress" && tab !== "handedness" ? (
+          {tab === "sequence" && sequence ? <p className="headline">{sequence.headline}</p> : null}
+          {payload && tab !== "players" && tab !== "identity" && tab !== "regress" && tab !== "handedness" && tab !== "sequence" ? (
             <p className="headline">{payload.headline}</p>
           ) : null}
         </div>
@@ -233,6 +241,7 @@ export default function App() {
           onPickTeam={pickTeam}
         />
       ) : null}
+      {tab === "sequence" && sequence ? <SequenceView payload={sequence} /> : null}
       {tab === "players" && players ? (
         <PlayersView payload={players} sort={playerSort} onSort={setPlayerSort} />
       ) : null}
