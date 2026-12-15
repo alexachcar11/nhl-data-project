@@ -21,7 +21,7 @@ import sqlite3
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from pp_shots.analyze import DB_PATH, compare, connect, identity, meta, players, summary
+from pp_shots.analyze import DB_PATH, compare, connect, identity, meta, players, regress, summary
 from pp_shots.catalog import default_seasons
 from pp_shots.ingest import ensure_data
 
@@ -49,6 +49,9 @@ class AppHandler(BaseHTTPRequestHandler):
             return
         if parsed.path == "/api/identity":
             self._identity(parse_qs(parsed.query))
+            return
+        if parsed.path == "/api/regress":
+            self._regress(parse_qs(parsed.query))
             return
         if parsed.path in {"/", "/index.html"}:
             self._file(DIST / "index.html", "text/html; charset=utf-8")
@@ -154,6 +157,24 @@ class AppHandler(BaseHTTPRequestHandler):
         try:
             seasons = [int(part) for part in raw_seasons.split(",") if part]
             payload = identity(seasons, strength, team)
+        except FileNotFoundError as error:
+            self._json({"error": str(error)}, status=503)
+            return
+        except (ValueError, sqlite3.Error) as error:
+            self._json({"error": str(error)}, status=400)
+            return
+        self._json(payload)
+
+    def _regress(self, query: dict[str, list[str]]) -> None:
+        raw_seasons = query.get("seasons", [",".join(str(season) for season in default_seasons())])[0]
+        strength = query.get("strength", ["5v4"])[0]
+        team = query.get("team", ["all"])[0].strip().upper() or "ALL"
+        if team == "ALL":
+            team = "all"
+        mode = query.get("mode", ["hottest"])[0].strip().lower() or "hottest"
+        try:
+            seasons = [int(part) for part in raw_seasons.split(",") if part]
+            payload = regress(seasons, strength, team, mode)
         except FileNotFoundError as error:
             self._json({"error": str(error)}, status=503)
             return

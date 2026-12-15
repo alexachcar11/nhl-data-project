@@ -761,3 +761,219 @@ def players(seasons: list[int], strength: str, team: str = "all") -> dict:
         }
     finally:
         connection.close()
+
+
+def _cell_rate(attempts: int, goals: int) -> float | None:
+    if not attempts:
+        return None
+    return goals / attempts
+
+
+def _type_zone_lookup(
+    type_zone: dict[tuple[str, str], tuple[int, int]],
+    zones: dict[str, tuple[int, int]],
+    overall: tuple[int, int],
+    shot_type: str,
+    zone: str,
+) -> float | None:
+    cell = type_zone.get((shot_type or "UNKNOWN", zone or "other"))
+    if cell and cell[0] >= MIN_ATTEMPTS:
+        return _cell_rate(*cell)
+    zone_cell = zones.get(zone or "other")
+    if zone_cell and zone_cell[0] >= MIN_PLAYER:
+        return _cell_rate(*zone_cell)
+    return _cell_rate(*overall)
+
+
+def _league_type_zone_priors(
+    connection: sqlite3.Connection, where: str, params: list
+) -> tuple[dict[tuple[str, str], tuple[int, int]], dict[str, tuple[int, int]], tuple[int, int]]:
+    type_zone: dict[tuple[str, str], tuple[int, int]] = {}
+    zones: dict[str, tuple[int, int]] = {}
+    overall_attempts = 0
+    overall_goals = 0
+    for row in connection.execute(
+        f"""
+        SELECT shot_type, zone,
+               COUNT(*) AS attempts,
+               COALESCE(SUM(goal), 0) AS goals
+        FROM shots
+        WHERE {where}
+        GROUP BY shot_type, zone
+        """,
+        params,
+    ):
+        shot_type = row["shot_type"] or "UNKNOWN"
+        zone = row["zone"] or "other"
+        attempts = int(row["attempts"])
+        goals = int(row["goals"] or 0)
+        type_zone[(shot_type, zone)] = (attempts, goals)
+        z_attempts, z_goals = zones.get(zone, (0, 0))
+        zones[zone] = (z_attempts + attempts, z_goals + goals)
+        overall_attempts += attempts
+        overall_goals += goals
+    return type_zone, zones, (overall_attempts, overall_goals)
+
+
+def _current_shooter_mix(connection: sqlite3.Connection, where: str, params: list) -> list[dict]:
+    teams: dict[int, dict[str, int]] = {}
+    names: dict[int, str] = {}
+    totals: dict[int, list[float]] = {}
+    for row in connection.execute(
+        f"""
+        SELECT shooter_id, shooter_name, team_code, shot_type, zone,
+               COUNT(*) AS attempts,
+               COALESCE(SUM(goal), 0) AS goals,
+               COALESCE(SUM(xg), 0) AS xg_sum,
+               SUM(CASE WHEN xg IS NULL THEN 0 ELSE 1 END) AS xg_n
+        FROM shots
+        WHERE {where} AND shooter_id IS NOT NULL
+        GROUP BY shooter_id, shooter_name, team_code, shot_type, zone
+        """,
+        params,
+    ):
+        shooter = int(row["shooter_id"])
+        names[shooter] = row["shooter_name"] or names.get(shooter) or f"Player {shooter}"
+        club = row["team_code"] or ""
+        team_counts = teams.setdefault(shooter, {})
+        team_counts[club] = team_counts.get(club, 0) + row["attempts"]
+        cell = totals.get(shooter)
+        if cell is None:
+            # attempts, goals, xg_sum, xg_n, mix cells
+            cell = [0, 0, 0.0, 0, []]
+            totals[shooter] = cell
+        cell[0] += row["attempts"]
+        cell[1] += row["goals"] or 0
+        cell[2] += row["xg_sum"] or 0
+        cell[3] += row["xg_n"] or 0
+        cell[4].append((row["shot_type"] or "UNKNOWN", row["zone"] or "other", int(row["attempts"])))
+    rows = []
+    for shooter, (attempts, goals, xg_sum, xg_n, mix) in totals.items():
+        clubs = sorted(teams.get(shooter, {}).items(), key=lambda item: (-item[1], item[0]))
+        codes = [code for code, _ in clubs if code]
+        rate = _rate_row(str(shooter), names[shooter], int(attempts), int(goals), xg_sum, int(xg_n))
+        rate["player_id"] = shooter
+        rate["team"] = codes[0] if codes else ""
+        rate["team_label"] = " / ".join(team_name(code) for code in codes[:2]) if codes else "—"
+        rate["qualified"] = attempts >= MIN_PLAYER
+        rate["_mix"] = mix
+        rows.append(rate)
+    return rows
+
+
+def _regress_headline(rows: list[dict], strength: str, season: int, team: str | None, mode: str) -> str:
+    strength_name = STRENGTH_LABELS.get(strength, strength)
+    span = season_label(season)
+    club = f" for {team_name(team)}" if team and team != "all" else ""
+    qualified = [row for row in rows if row["qualified"] and row.get("shrunken_residual") is not None]
+    if not qualified:
+        return (
+            f"No shooter{club} has {MIN_PLAYER} unblocked {strength_name.lower()} shots in {span} yet."
+        )
+    hottest = max(qualified, key=lambda row: row["shrunken_residual"])
+    coldest = min(qualified, key=lambda row: row["shrunken_residual"])
+    if mode == "coldest":
+        return (
+            f"On the {strength_name.lower()} in {span}{club}, {coldest['label']} is the coldest qualified "
+            f"shooter versus type×zone league rates: {coldest['residual']:+.1f} goals on "
+            f"{coldest['attempts']:,} unblocked shots ({_pct(coldest['sh_pct'])} vs "
+            f"{_pct(coldest['tz_sh_pct'])} mix expected). Hottest: {hottest['label']} "
+            f"({hottest['residual']:+.1f})."
+        )
+    return (
+        f"On the {strength_name.lower()} in {span}{club}, {hottest['label']} is the hottest qualified "
+        f"shooter versus type×zone league rates: {hottest['residual']:+.1f} goals on "
+        f"{hottest['attempts']:,} unblocked shots ({_pct(hottest['sh_pct'])} vs "
+        f"{_pct(hottest['tz_sh_pct'])} mix expected). Coldest: {coldest['label']} "
+        f"({coldest['residual']:+.1f})."
+    )
+
+
+def regress(seasons: list[int], strength: str, team: str = "all", mode: str = "hottest") -> dict:
+    if strength not in STRENGTH_LABELS:
+        raise ValueError(f"Unknown strength: {strength}")
+    if mode not in {"hottest", "coldest"}:
+        raise ValueError("mode must be hottest or coldest")
+    connection = connect()
+    try:
+        columns = {row[1] for row in connection.execute("PRAGMA table_info(shots)")}
+        if "shooter_id" not in columns:
+            raise ValueError("Restart the server to reload shot files with shooter names.")
+        current_season = max(seasons)
+        prior_seasons = [season for season in seasons if season < current_season]
+        if not prior_seasons:
+            prior_seasons = [
+                row["season"]
+                for row in connection.execute(
+                    "SELECT DISTINCT season FROM shots WHERE season < ? ORDER BY season",
+                    (current_season,),
+                )
+            ]
+        league_where, league_params = _filters(seasons, strength)
+        type_zone, zones, overall = _league_type_zone_priors(connection, league_where, league_params)
+        current_where, current_params = _filters([current_season], strength, team)
+        prior_where, prior_params = _filters(prior_seasons, strength) if prior_seasons else ("1 = 0", [])
+        current_rows = _current_shooter_mix(connection, current_where, current_params)
+        prior_map = {
+            row["player_id"]: row
+            for row in (_player_groups(connection, prior_where, prior_params) if prior_seasons else [])
+        }
+        kappa = MIN_PLAYER
+        for row in current_rows:
+            mix_expected = 0.0
+            mix_n = 0
+            for shot_type, zone, n in row.pop("_mix"):
+                rate = _type_zone_lookup(type_zone, zones, overall, shot_type, zone)
+                if rate is None:
+                    continue
+                mix_expected += rate * n
+                mix_n += n
+            attempts = row["attempts"]
+            tz_sh = (mix_expected / mix_n) if mix_n else None
+            row["tz_expected_goals"] = mix_expected if mix_n else None
+            row["tz_sh_pct"] = tz_sh
+            row["residual"] = (row["goals"] - mix_expected) if mix_n else None
+            # EB / James-Stein: shrunken_sh = (n * sh_pct + κ * mix_prior) / (n + κ),
+            # with κ = MIN_PLAYER so n is the weight on the observed rate and low-n
+            # shooters collapse toward their type×zone mix prior (not a talent estimate).
+            if tz_sh is not None and attempts:
+                sh_pct = row["sh_pct"] if row["sh_pct"] is not None else 0.0
+                shrunken = (attempts * sh_pct + kappa * tz_sh) / (attempts + kappa)
+                row["shrunken_sh_pct"] = shrunken
+                row["shrunken_residual"] = (shrunken - tz_sh) * attempts
+            else:
+                row["shrunken_sh_pct"] = None
+                row["shrunken_residual"] = None
+            prior = prior_map.get(row["player_id"])
+            row["prior_attempts"] = prior["attempts"] if prior else 0
+            prior_ok = prior is not None and prior["attempts"] >= MIN_PRIOR
+            current_rate = (row["gax"] / attempts) if row["gax"] is not None and attempts else None
+            prior_rate = (prior["gax"] / prior["attempts"]) if prior_ok and prior["gax"] is not None else None
+            row["gax_rate_delta"] = (
+                current_rate - prior_rate if current_rate is not None and prior_rate is not None else None
+            )
+        reverse = mode == "hottest"
+        current_rows.sort(
+            key=lambda row: (
+                0 if row["qualified"] else 1,
+                (row["shrunken_residual"] if row["shrunken_residual"] is not None else 0) * (-1 if reverse else 1),
+                -row["attempts"],
+            )
+        )
+        return {
+            "season": current_season,
+            "season_label": season_label(current_season),
+            "prior_seasons": prior_seasons,
+            "prior_label": _season_span(prior_seasons) if prior_seasons else "",
+            "strength": strength,
+            "strength_label": STRENGTH_LABELS[strength],
+            "team": team,
+            "mode": mode,
+            "min_attempts": MIN_PLAYER,
+            "min_cell": MIN_ATTEMPTS,
+            "kappa": kappa,
+            "by_player": current_rows,
+            "headline": _regress_headline(current_rows, strength, current_season, team, mode),
+        }
+    finally:
+        connection.close()
