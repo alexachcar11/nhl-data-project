@@ -47,6 +47,14 @@ COLUMN_CANDIDATES = {
     "away_code": ("awayTeamCode",),
     "shooter_id": ("shooterPlayerId",),
     "shooter_name": ("shooterName",),
+    "shot_rebound": ("shotRebound",),
+    "shot_rush": ("shotRush",),
+    "time_since_last_event": ("timeSinceLastEvent",),
+    "last_event_category": ("lastEventCategory",),
+    "last_event_shot": ("lastEventShot",),
+    "period": ("period",),
+    "period_time": ("time",),
+    "time_remaining": ("timeRemaining", "timeLeft"),
 }
 
 REQUIRED = (
@@ -69,8 +77,10 @@ SHOT_EVENTS = {"SHOT", "GOAL", "MISS"}
 INSERT_SQL = """
 INSERT INTO shots (
     season, game_id, team_code, shooter_id, shooter_name, goal, shot_type, x, y, xg,
-    is_power_play, strength, zone, shooting_skaters, defending_skaters
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    is_power_play, strength, zone, shooting_skaters, defending_skaters,
+    shot_rebound, shot_rush, time_since_last_event, last_event_category, last_event_shot,
+    period, period_time, time_remaining, sequence_bucket, timing_bucket
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 """
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS shots (
@@ -88,7 +98,17 @@ CREATE TABLE IF NOT EXISTS shots (
     strength TEXT,
     zone TEXT NOT NULL,
     shooting_skaters INTEGER,
-    defending_skaters INTEGER
+    defending_skaters INTEGER,
+    shot_rebound INTEGER,
+    shot_rush INTEGER,
+    time_since_last_event REAL,
+    last_event_category TEXT,
+    last_event_shot INTEGER,
+    period INTEGER,
+    period_time REAL,
+    time_remaining REAL,
+    sequence_bucket TEXT,
+    timing_bucket TEXT
 );
 CREATE TABLE IF NOT EXISTS ingest_meta (
     season INTEGER PRIMARY KEY,
@@ -172,6 +192,69 @@ def as_float(value: str | None) -> float | None:
     return float(value)
 
 
+def optional_int(row: dict[str, str], columns: dict[str, str], key: str) -> int | None:
+    if key not in columns:
+        return None
+    raw = row.get(columns[key])
+    if raw is None or raw == "":
+        return None
+    return as_int(raw)
+
+
+def optional_float(row: dict[str, str], columns: dict[str, str], key: str) -> float | None:
+    if key not in columns:
+        return None
+    return as_float(row.get(columns[key]))
+
+
+def optional_text(row: dict[str, str], columns: dict[str, str], key: str) -> str | None:
+    if key not in columns:
+        return None
+    text = (row.get(columns[key]) or "").strip()
+    return text or None
+
+
+def truthy_flag(value: int | None) -> bool:
+    return bool(value)
+
+
+def classify_sequence(
+    rebound: int | None,
+    rush: int | None,
+    last_event: str | None,
+    gap: float | None,
+) -> str:
+    """Bucket unblocked shots by how the look developed.
+
+    Priority (MoneyPuck flags first, then a simple last-event fallback):
+    1. rebound — shotRebound is 1
+    2. rush — shotRush is 1 and the shot is not already a rebound
+    3. set — everything else, including faceoffs/passes with a pause to set up
+    """
+    if truthy_flag(rebound):
+        return "rebound"
+    if truthy_flag(rush):
+        return "rush"
+    category = (last_event or "").upper()
+    # After a stoppage or a completed pass with time to organize, treat as set play.
+    if category in {"FAC", "FACEOFF", "STOP"} and (gap is None or gap >= 3):
+        return "set"
+    return "set"
+
+
+def classify_timing(period_time: float | None, time_remaining: float | None) -> str | None:
+    """Early vs late in the period. Periods are 20 minutes; OT is ignored as late if clock is short.
+
+    Prefer elapsed `time` (seconds into the period). Fall back to time remaining.
+    """
+    elapsed = period_time
+    if elapsed is None and time_remaining is not None:
+        elapsed = 1200.0 - time_remaining
+    if elapsed is None:
+        return None
+    return "early" if elapsed < 600 else "late"
+
+
 def load_zip(connection: sqlite3.Connection, path: Path) -> tuple[int, int]:
     kept = 0
     power_plays = 0
@@ -215,6 +298,14 @@ def load_zip(connection: sqlite3.Connection, path: Path) -> tuple[int, int]:
                 shooter_name = (
                     (row.get(columns["shooter_name"]) or "").strip() if "shooter_name" in columns else ""
                 )
+                rebound = optional_int(row, columns, "shot_rebound")
+                rush = optional_int(row, columns, "shot_rush")
+                gap = optional_float(row, columns, "time_since_last_event")
+                last_event = optional_text(row, columns, "last_event_category")
+                last_shot = optional_int(row, columns, "last_event_shot")
+                period = optional_int(row, columns, "period")
+                period_time = optional_float(row, columns, "period_time")
+                remaining = optional_float(row, columns, "time_remaining")
                 batch.append(
                     (
                         as_int(row.get(columns["season"])),
@@ -232,6 +323,16 @@ def load_zip(connection: sqlite3.Connection, path: Path) -> tuple[int, int]:
                         zone_for(x, y),
                         shooting,
                         defending,
+                        rebound,
+                        rush,
+                        gap,
+                        last_event,
+                        last_shot,
+                        period,
+                        period_time,
+                        remaining,
+                        classify_sequence(rebound, rush, last_event, gap),
+                        classify_timing(period_time, remaining),
                     )
                 )
                 kept += 1
@@ -254,8 +355,9 @@ def connect_db() -> sqlite3.Connection:
     ).fetchone()
     if existing:
         columns = {row[1] for row in connection.execute("PRAGMA table_info(shots)")}
-        if "shooter_id" not in columns:
-            print("Rebuilding the shot table so it can store shooters.")
+        needed = {"shooter_id", "shot_rebound", "sequence_bucket"}
+        if not needed.issubset(columns):
+            print("Rebuilding the shot table so it can store sequence fields.")
             connection.execute("DROP TABLE shots")
             connection.execute("DELETE FROM ingest_meta")
             connection.commit()

@@ -4,11 +4,13 @@ import { CompareView } from "./components/CompareView.jsx";
 import { MetricChoices, SeasonChoices, StrengthChoices, TeamSelect } from "./components/Filters.jsx";
 import { LeagueView } from "./components/LeagueView.jsx";
 import { PlayersView } from "./components/PlayersView.jsx";
+import { SequenceView } from "./components/SequenceView.jsx";
 import { ShotDataView } from "./components/ShotDataView.jsx";
 
 const TABS = [
   { id: "league", label: "League" },
   { id: "types", label: "Shot Data" },
+  { id: "sequence", label: "Sequence" },
   { id: "players", label: "Players" },
   { id: "compare", label: "Compare teams" },
 ];
@@ -25,6 +27,7 @@ export default function App() {
   const [teamSort, setTeamSort] = useState({ key: "sh_pct", direction: "desc" });
   const [playerSort, setPlayerSort] = useState({ key: "gax", direction: "desc" });
   const [payload, setPayload] = useState(null);
+  const [sequence, setSequence] = useState(null);
   const [players, setPlayers] = useState(null);
   const [status, setStatus] = useState("Loading shot data…");
 
@@ -57,6 +60,7 @@ export default function App() {
     if (seasons.length === 0) {
       setStatus("Choose at least one season.");
       setPayload(null);
+      setSequence(null);
       setPlayers(null);
       return;
     }
@@ -66,15 +70,18 @@ export default function App() {
     Promise.all([
       getJson(`/api/summary?${query}`),
       getJson(`/api/players?${query}`),
-    ]).then(([summary, playerPayload]) => {
+      getJson(`/api/sequence?${query}`),
+    ]).then(([summary, playerPayload, sequencePayload]) => {
       if (cancelled) return;
       setPayload(summary);
       setPlayers(playerPayload);
+      setSequence(sequencePayload);
       setStatus("");
     }).catch((error) => {
       if (cancelled) return;
       setStatus(error.message);
       setPayload(null);
+      setSequence(null);
       setPlayers(null);
     });
     return () => { cancelled = true; };
@@ -180,7 +187,8 @@ export default function App() {
             {tab === "league" ? <MetricChoices name="metric" value={metric} onChange={setMetric} /> : null}
           </section>
           {status ? <p className="status" role="status">{status}</p> : null}
-          {payload && tab !== "players" ? <p className="headline">{payload.headline}</p> : null}
+          {tab === "sequence" && sequence ? <p className="headline">{sequence.headline}</p> : null}
+          {payload && tab !== "players" && tab !== "sequence" ? <p className="headline">{payload.headline}</p> : null}
         </div>
       ) : null}
 
@@ -195,6 +203,7 @@ export default function App() {
         />
       ) : null}
       {tab === "types" && payload ? <ShotDataView payload={payload} /> : null}
+      {tab === "sequence" && sequence ? <SequenceView payload={sequence} /> : null}
       {tab === "players" && players ? (
         <PlayersView payload={players} sort={playerSort} onSort={setPlayerSort} />
       ) : null}
