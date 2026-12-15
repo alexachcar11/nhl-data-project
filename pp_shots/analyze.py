@@ -101,6 +101,12 @@ def meta(connection: sqlite3.Connection) -> dict:
     }
 
 
+def _require_opponent_code(connection: sqlite3.Connection) -> None:
+    columns = {row[1] for row in connection.execute("PRAGMA table_info(shots)")}
+    if "opponent_code" not in columns:
+        raise ValueError("Restart the server to reload shot files with defending teams.")
+
+
 def _filters(seasons: list[int], strength: str, team: str | None = None) -> tuple[str, list]:
     if not seasons:
         raise ValueError("Choose at least one season")
@@ -114,6 +120,41 @@ def _filters(seasons: list[int], strength: str, team: str | None = None) -> tupl
         sql += " AND team_code = ?"
         params.append(team)
     return sql, params
+
+
+def _pk_filters(seasons: list[int], strength: str, team: str | None = None) -> tuple[str, list]:
+    if not seasons:
+        raise ValueError("Choose at least one season")
+    placeholders = ", ".join("?" for _ in seasons)
+    sql = f"is_power_play = 1 AND season IN ({placeholders})"
+    params: list = list(seasons)
+    if strength != "all":
+        sql += " AND strength = ?"
+        params.append(strength)
+    if team and team != "all":
+        sql += " AND opponent_code = ?"
+        params.append(team)
+    return sql, params
+
+
+def _zone_rows(connection: sqlite3.Connection, where: str, params: list) -> list[dict]:
+    by_zone = []
+    zone_map = {row["bucket"]: row for row in _grouped(connection, where, params, "zone")}
+    for zone in ZONE_ORDER:
+        row = zone_map.get(zone)
+        if row is None:
+            continue
+        by_zone.append(
+            _rate_row(
+                zone,
+                ZONE_LABELS[zone],
+                row["attempts"],
+                row["goals"],
+                row["xg_sum"],
+                row["xg_n"],
+            )
+        )
+    return by_zone
 
 
 def _rate_row(key: str, label: str, attempts: int, goals: int, xg_sum: float, xg_n: int) -> dict:
@@ -362,24 +403,7 @@ def summary(seasons: list[int], strength: str, team: str = "all") -> dict:
                 for row in _grouped(connection, where, params, "shot_type")
             ]
         )
-        by_zone = []
-        zone_rows = {
-            row["bucket"]: row for row in _grouped(connection, where, params, "zone")
-        }
-        for zone in ZONE_ORDER:
-            row = zone_rows.get(zone)
-            if row is None:
-                continue
-            by_zone.append(
-                _rate_row(
-                    zone,
-                    ZONE_LABELS[zone],
-                    row["attempts"],
-                    row["goals"],
-                    row["xg_sum"],
-                    row["xg_n"],
-                )
-            )
+        by_zone = _zone_rows(connection, where, params)
         by_type_zone = []
         for row in connection.execute(
             f"""
@@ -564,6 +588,177 @@ def players(seasons: list[int], strength: str, team: str = "all") -> dict:
             "min_prior": MIN_PRIOR,
             "by_player": current_rows,
             "headline": _player_headline(current_rows, strength, current_season, team),
+        }
+    finally:
+        connection.close()
+
+
+def _pk_headline(overall: dict, by_zone: list[dict], strength: str, seasons: list[int], team: str | None) -> str:
+    span = _season_span(seasons)
+    strength_name = STRENGTH_LABELS.get(strength, strength)
+    if overall["attempts"] == 0:
+        subject = f"against {team_name(team)} " if team and team != "all" else ""
+        return f"No unblocked {strength_name.lower()} shots {subject}in {span}."
+    prefix = f"Against {team_name(team)}, o" if team and team != "all" else "O"
+    sentence = (
+        f"{prefix}n the {strength_name.lower()} in {span}, penalty kills allowed "
+        f"{overall['attempts']:,} unblocked shots at {_pct(overall['sh_pct'])} shooting against. "
+        "This is unblocked shots against, not true PK%."
+    )
+    volume = sorted(
+        [row for row in by_zone if row["key"] != "other"],
+        key=lambda row: row["attempts"],
+        reverse=True,
+    )
+    if volume:
+        top = volume[0]
+        share = top["attempts"] / overall["attempts"] if overall["attempts"] else 0
+        sentence += (
+            f" The most common allowed origin is the {top['label'].lower()} "
+            f"({_pct(share)} of unblocked attempts against, {_pct(top['sh_pct'])} shooting against)."
+        )
+    sentence += " Blocked shots are missing from this file, so these are shots that reached or missed the net."
+    return sentence
+
+
+def pk(seasons: list[int], strength: str, team: str = "all") -> dict:
+    if strength not in STRENGTH_LABELS:
+        raise ValueError(f"Unknown strength: {strength}")
+    connection = connect()
+    try:
+        _require_opponent_code(connection)
+        league_where, league_params = _pk_filters(seasons, strength)
+        where, params = _pk_filters(seasons, strength, team)
+        by_team = _sort_rates(
+            [
+                _rate_row(
+                    row["bucket"] or "",
+                    team_name(row["bucket"]),
+                    row["attempts"],
+                    row["goals"],
+                    row["xg_sum"],
+                    row["xg_n"],
+                )
+                for row in _grouped(connection, league_where, league_params, "opponent_code")
+            ]
+        )
+        overall = _overall(connection, where, params, "all", "Allowed shots")
+        by_zone = _zone_rows(connection, where, params)
+        return {
+            "seasons": seasons,
+            "strength": strength,
+            "strength_label": STRENGTH_LABELS[strength],
+            "team": team,
+            "min_attempts": MIN_ATTEMPTS,
+            "min_hex": MIN_HEX,
+            "zones": [{"id": zone, "label": ZONE_LABELS[zone]} for zone in ZONE_ORDER],
+            "overall": overall,
+            "by_team": by_team,
+            "by_zone": by_zone,
+            "hexes": hex_bins(connection, where, params),
+            "headline": _pk_headline(overall, by_zone, strength, seasons, team),
+        }
+    finally:
+        connection.close()
+
+
+def _shares_for_zones(rows: list[dict], total: int) -> list[dict]:
+    lookup = {row["key"]: row for row in rows}
+    out = []
+    for zone in ZONE_ORDER:
+        row = lookup.get(zone)
+        attempts = row["attempts"] if row else 0
+        share = (attempts / total) if total else 0.0
+        item = {
+            "key": zone,
+            "label": ZONE_LABELS[zone],
+            "attempts": attempts,
+            "share": share,
+            "goals": row["goals"] if row else 0,
+            "sh_pct": row["sh_pct"] if row else None,
+            "mean_xg": row["mean_xg"] if row else None,
+            "gax": row["gax"] if row else None,
+        }
+        out.append(item)
+    return out
+
+
+def _matchup_headline(
+    team_a: str,
+    team_b: str,
+    zones: list[dict],
+    strength: str,
+    seasons: list[int],
+) -> str:
+    span = _season_span(seasons)
+    strength_name = STRENGTH_LABELS.get(strength, strength)
+    pp_name = team_name(team_a)
+    pk_name = team_name(team_b)
+    interesting = [row for row in zones if row["key"] != "other"]
+    if not interesting or all(row["pp_share"] == 0 and row["pk_share"] == 0 for row in interesting):
+        return (
+            f"No unblocked {strength_name.lower()} shots to compare for {pp_name} "
+            f"versus the {pk_name} penalty kill in {span}."
+        )
+    best = max(interesting, key=lambda row: row["overlap"])
+    return (
+        f"On the {strength_name.lower()} in {span}, the {pp_name} power play takes "
+        f"{_pct(best['pp_share'])} of unblocked attempts from the {best['label'].lower()}; "
+        f"the {pk_name} penalty kill allows {_pct(best['pk_share'])} from there, "
+        f"the largest zone overlap. These are unblocked shots against, not true PK%. "
+        "Blocked shots are missing."
+    )
+
+
+def matchup(seasons: list[int], strength: str, team_a: str, team_b: str) -> dict:
+    """Compare one PP's shot origins to one PK's allowed origins."""
+    if strength not in STRENGTH_LABELS:
+        raise ValueError(f"Unknown strength: {strength}")
+    if not team_a or team_a == "all" or not team_b or team_b == "all":
+        raise ValueError("Choose a power-play team and a penalty-kill team")
+    connection = connect()
+    try:
+        _require_opponent_code(connection)
+        pp_where, pp_params = _filters(seasons, strength, team_a)
+        pk_where, pk_params = _pk_filters(seasons, strength, team_b)
+        pp_overall = _overall(connection, pp_where, pp_params, team_a, team_name(team_a))
+        pk_overall = _overall(connection, pk_where, pk_params, team_b, team_name(team_b))
+        pp_zones = _shares_for_zones(_zone_rows(connection, pp_where, pp_params), pp_overall["attempts"])
+        pk_zones = _shares_for_zones(_zone_rows(connection, pk_where, pk_params), pk_overall["attempts"])
+        pk_lookup = {row["key"]: row for row in pk_zones}
+        combined = []
+        for pp_row in pp_zones:
+            pk_row = pk_lookup[pp_row["key"]]
+            overlap = min(pp_row["share"], pk_row["share"])
+            combined.append(
+                {
+                    "key": pp_row["key"],
+                    "label": pp_row["label"],
+                    "pp_attempts": pp_row["attempts"],
+                    "pp_share": pp_row["share"],
+                    "pk_attempts": pk_row["attempts"],
+                    "pk_share": pk_row["share"],
+                    "overlap": overlap,
+                    "highlight": False,
+                }
+            )
+        interesting = [row for row in combined if row["key"] != "other"]
+        if interesting:
+            top_overlap = max(row["overlap"] for row in interesting)
+            for row in combined:
+                row["highlight"] = row["key"] != "other" and row["overlap"] == top_overlap and top_overlap > 0
+        return {
+            "seasons": seasons,
+            "strength": strength,
+            "strength_label": STRENGTH_LABELS[strength],
+            "team_a": team_a,
+            "team_b": team_b,
+            "pp_label": team_name(team_a),
+            "pk_label": team_name(team_b),
+            "pp_overall": pp_overall,
+            "pk_overall": pk_overall,
+            "by_zone": combined,
+            "headline": _matchup_headline(team_a, team_b, combined, strength, seasons),
         }
     finally:
         connection.close()

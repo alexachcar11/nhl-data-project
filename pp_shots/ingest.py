@@ -68,15 +68,16 @@ REQUIRED = (
 SHOT_EVENTS = {"SHOT", "GOAL", "MISS"}
 INSERT_SQL = """
 INSERT INTO shots (
-    season, game_id, team_code, shooter_id, shooter_name, goal, shot_type, x, y, xg,
+    season, game_id, team_code, opponent_code, shooter_id, shooter_name, goal, shot_type, x, y, xg,
     is_power_play, strength, zone, shooting_skaters, defending_skaters
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 """
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS shots (
     season INTEGER NOT NULL,
     game_id INTEGER,
     team_code TEXT,
+    opponent_code TEXT,
     shooter_id INTEGER,
     shooter_name TEXT,
     goal INTEGER NOT NULL,
@@ -98,6 +99,7 @@ CREATE TABLE IF NOT EXISTS ingest_meta (
 );
 CREATE INDEX IF NOT EXISTS idx_pp ON shots (is_power_play, season, strength, team_code);
 CREATE INDEX IF NOT EXISTS idx_pp_shooter ON shots (is_power_play, season, shooter_id);
+CREATE INDEX IF NOT EXISTS idx_pp_pk ON shots (is_power_play, season, strength, opponent_code);
 """
 
 
@@ -157,6 +159,23 @@ def shooting_club(row: dict[str, str], columns: dict[str, str], side: str) -> st
     key = "home_code" if side == "HOME" else "away_code"
     if key in columns:
         return (row.get(columns[key]) or "").strip().upper()
+    return ""
+
+
+def opponent_club(row: dict[str, str], columns: dict[str, str], side: str) -> str:
+    """Defending club: the other side of a home/away shot."""
+    key = "away_code" if side == "HOME" else "home_code"
+    if key in columns:
+        code = (row.get(columns[key]) or "").strip().upper()
+        if code and code not in {"HOME", "AWAY"}:
+            return code
+    shooter = shooting_club(row, columns, side)
+    home = (row.get(columns["home_code"]) or "").strip().upper() if "home_code" in columns else ""
+    away = (row.get(columns["away_code"]) or "").strip().upper() if "away_code" in columns else ""
+    if shooter and shooter == home:
+        return away
+    if shooter and shooter == away:
+        return home
     return ""
 
 
@@ -220,6 +239,7 @@ def load_zip(connection: sqlite3.Connection, path: Path) -> tuple[int, int]:
                         as_int(row.get(columns["season"])),
                         as_int(row.get(columns["game_id"])) if "game_id" in columns else None,
                         shooting_club(row, columns, team),
+                        opponent_club(row, columns, team),
                         shooter_id,
                         shooter_name or None,
                         goal,
@@ -254,8 +274,8 @@ def connect_db() -> sqlite3.Connection:
     ).fetchone()
     if existing:
         columns = {row[1] for row in connection.execute("PRAGMA table_info(shots)")}
-        if "shooter_id" not in columns:
-            print("Rebuilding the shot table so it can store shooters.")
+        if "shooter_id" not in columns or "opponent_code" not in columns:
+            print("Rebuilding the shot table so it can store shooters and defending teams.")
             connection.execute("DROP TABLE shots")
             connection.execute("DELETE FROM ingest_meta")
             connection.commit()
