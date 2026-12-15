@@ -56,7 +56,7 @@ h1 {
   line-height: 1.05;
 }
 
-.deck { margin: 8px 0 0; color: var(--muted); font-size: 1.05rem; }
+.deck { margin: 6px 0 0; color: var(--muted); font-size: 0.95rem; }
 
 .tabs {
   --tab-bar: 48px;

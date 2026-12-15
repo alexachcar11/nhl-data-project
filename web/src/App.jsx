@@ -243,9 +243,8 @@ export default function App() {
   return (
     <>
       <header className="mast">
-        <p className="kicker">NHL regular season</p>
-        <h1>Power-play shots</h1>
-        <p className="deck">Which shot types and locations score, across the league.</p>
+        <h1>Extra Skater</h1>
+        <p className="deck">NHL regular-season special teams</p>
       </header>
 
       <nav className="tabs" role="tablist" aria-label="Views">
