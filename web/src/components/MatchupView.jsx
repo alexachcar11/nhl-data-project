@@ -1,4 +1,4 @@
-import { SeasonChoices, StrengthChoices, TeamSelect } from "./Filters.jsx";
+import { FilterGroup, SeasonChoices, StrengthChoices, TeamSelect } from "./Filters.jsx";
 import { StatTable } from "./StatTable.jsx";
 
 const MATCHUP_COLUMNS = [
@@ -27,23 +27,25 @@ export function MatchupView({
     <>
       <section className="filters" aria-label="Matchup filters">
         <SeasonChoices seasons={metaSeasons} selected={seasons} name="overlap-season" onToggle={onToggleSeason} />
-        <StrengthChoices present={present} name="overlap-strength" value={strength} onChange={onStrength} />
-        <TeamSelect
-          id="matchup-pp"
-          label="Power play"
-          value={matchupPp}
-          teams={teams}
-          emptyLabel="Choose a PP team"
-          onChange={onMatchupPp}
-        />
-        <TeamSelect
-          id="matchup-pk"
-          label="Penalty kill"
-          value={matchupPk}
-          teams={teams}
-          emptyLabel="Choose a PK team"
-          onChange={onMatchupPk}
-        />
+        <FilterGroup>
+          <StrengthChoices present={present} name="overlap-strength" value={strength} onChange={onStrength} />
+          <TeamSelect
+            id="matchup-pp"
+            label="Power play"
+            value={matchupPp}
+            teams={teams}
+            emptyLabel="Choose a PP team"
+            onChange={onMatchupPp}
+          />
+          <TeamSelect
+            id="matchup-pk"
+            label="Penalty kill"
+            value={matchupPk}
+            teams={teams}
+            emptyLabel="Choose a PK team"
+            onChange={onMatchupPk}
+          />
+        </FilterGroup>
       </section>
       {matchupStatus ? <p className="status" role="status">{matchupStatus}</p> : null}
       {matchup ? <p className="headline">{matchup.headline}</p> : null}

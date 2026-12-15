@@ -1,4 +1,4 @@
-import { MetricChoices, SeasonChoices, StrengthChoices, TeamSelect } from "./Filters.jsx";
+import { FilterGroup, MetricChoices, SeasonChoices, StrengthChoices, TeamSelect } from "./Filters.jsx";
 import { FullRink } from "./FullRink.jsx";
 
 export function CompareView({
@@ -23,8 +23,10 @@ export function CompareView({
       <section className="filters" aria-label="Comparison filters">
         <SeasonChoices seasons={metaSeasons} selected={seasons} name="compare-season" onToggle={onToggleSeason} />
         <StrengthChoices present={present} name="compare-strength" value={strength} onChange={onStrength} />
-        <TeamSelect id="team-a" label="Left net" value={teamA} teams={teams} emptyLabel="Choose a team" onChange={onTeamA} />
-        <TeamSelect id="team-b" label="Right net" value={teamB} teams={teams} emptyLabel="Choose a team" onChange={onTeamB} />
+        <FilterGroup>
+          <TeamSelect id="team-a" label="Left net" value={teamA} teams={teams} emptyLabel="Choose a team" onChange={onTeamA} />
+          <TeamSelect id="team-b" label="Right net" value={teamB} teams={teams} emptyLabel="Choose a team" onChange={onTeamB} />
+        </FilterGroup>
         <MetricChoices name="compare-metric" value={metric} onChange={onMetric} />
       </section>
       {status ? <p className="status" role="status">{status}</p> : null}

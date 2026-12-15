@@ -1,5 +1,5 @@
 import { formatInt, formatPct, formatSigned, toggleSort } from "../format.js";
-import { MetricChoices, SeasonChoices, StrengthChoices, TeamSelect } from "./Filters.jsx";
+import { FilterGroup, MetricChoices, SeasonChoices, StrengthChoices, TeamSelect } from "./Filters.jsx";
 import { OffensiveRink } from "./OffensiveRink.jsx";
 import { STAT_COLUMNS, StatTable } from "./StatTable.jsx";
 
@@ -34,14 +34,16 @@ export function PkView({
     <>
       <section className="filters" aria-label="Penalty kill filters">
         <SeasonChoices seasons={metaSeasons} selected={seasons} name="pk-season" onToggle={onToggleSeason} />
-        <StrengthChoices present={present} name="pk-strength" value={strength} onChange={onStrength} />
-        <TeamSelect id="pk-team" label="Penalty kill" value={team} teams={teams} allLabel="All penalty kills" onChange={onTeam} />
+        <FilterGroup>
+          <StrengthChoices present={present} name="pk-strength" value={strength} onChange={onStrength} />
+          <TeamSelect id="pk-team" label="Penalty kill" value={team} teams={teams} allLabel="All penalty kills" onChange={onTeam} />
+        </FilterGroup>
         <MetricChoices name="pk-metric" value={metric} onChange={onMetric} />
       </section>
       {status ? <p className="status" role="status">{status}</p> : null}
       {payload ? <p className="headline">{payload.headline}</p> : null}
       {payload ? (
-        <main className="layout">
+        <main className="layout rink-layout">
           <OffensiveRink payload={payload} metric={metric} title="Where shots are allowed" />
           <section className="team-panel">
             <div className="panel-head">

@@ -6,47 +6,57 @@ const STRENGTHS = [
 ];
 
 export function SeasonChoices({ seasons, selected, name, onToggle }) {
+  const picked = seasons.filter((season) => selected.includes(season.id));
+  const summary = picked.length === seasons.length
+    ? "All seasons"
+    : picked.length === 0
+      ? "No seasons"
+      : picked.map((season) => season.label).join(", ");
   return (
-    <fieldset>
+    <fieldset className="season-menu">
       <legend>Seasons</legend>
-      <div className="choices">
-        {seasons.map((season) => (
-          <label key={season.id}>
-            <input
-              type="checkbox"
-              name={name}
-              value={season.id}
-              checked={selected.includes(season.id)}
-              onChange={() => onToggle(season.id)}
-            />
-            {season.label}
-          </label>
-        ))}
-      </div>
+      <details>
+        <summary>
+          <span className="season-menu-value">{summary}</span>
+          {seasons.length > 0 && picked.length < seasons.length ? (
+            <span className="season-menu-count"> {picked.length} of {seasons.length}</span>
+          ) : null}
+        </summary>
+        <div className="season-menu-panel">
+          {seasons.map((season) => (
+            <label key={season.id}>
+              <input
+                type="checkbox"
+                name={name}
+                value={season.id}
+                checked={selected.includes(season.id)}
+                onChange={() => onToggle(season.id)}
+              />
+              {season.label}
+            </label>
+          ))}
+        </div>
+      </details>
     </fieldset>
   );
 }
 
 export function StrengthChoices({ present, name, value, onChange }) {
+  const options = STRENGTHS.filter(([id]) => id === "all" || present.has(id));
   return (
     <fieldset>
       <legend>Strength</legend>
-      <div className="choices">
-        {STRENGTHS.filter(([id]) => id === "all" || present.has(id)).map(([id, label]) => (
-          <label key={id}>
-            <input
-              type="radio"
-              name={name}
-              value={id}
-              checked={value === id}
-              onChange={() => onChange(id)}
-            />
-            {label}
-          </label>
+      <select id={name} value={value} onChange={(event) => onChange(event.target.value)}>
+        {options.map(([id, label]) => (
+          <option key={id} value={id}>{label}</option>
         ))}
-      </div>
+      </select>
     </fieldset>
   );
+}
+
+export function FilterGroup({ children }) {
+  return <div className="filter-group">{children}</div>;
 }
 
 export function TeamSelect({ id, label, value, teams, allLabel, emptyLabel, onChange }) {
@@ -67,16 +77,10 @@ export function MetricChoices({ name, value, onChange }) {
   return (
     <fieldset>
       <legend>Rink color</legend>
-      <div className="choices">
-        <label>
-          <input type="radio" name={name} value="sh" checked={value === "sh"} onChange={() => onChange("sh")} />
-          Shooting %
-        </label>
-        <label>
-          <input type="radio" name={name} value="xg" checked={value === "xg"} onChange={() => onChange("xg")} />
-          Expected goals
-        </label>
-      </div>
+      <select id={name} value={value} onChange={(event) => onChange(event.target.value)}>
+        <option value="sh">Shooting %</option>
+        <option value="xg">Expected goals</option>
+      </select>
     </fieldset>
   );
 }

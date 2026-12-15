@@ -13,7 +13,7 @@ const TEAM_COLUMNS = [
 
 export function LeagueView({ payload, metric, team, sort, onSort, onPickTeam }) {
   return (
-    <main className="layout">
+    <main className="layout rink-layout">
       <OffensiveRink payload={payload} metric={metric} />
       <section className="team-panel">
         <div className="panel-head">
