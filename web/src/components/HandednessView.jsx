@@ -28,15 +28,12 @@ const PLAYER_COLUMNS = [
 export function HandednessView({ payload, sort, onSort }) {
   const qualifiedPlayers = payload.by_player.filter((row) => row.qualified);
   return (
-    <main className="layout">
-      <section className="tables">
+    <main className="layout hand-layout">
+      <section className="tables hand-read">
         <div className="panel-head">
           <h2>How to read the ice</h2>
           <p>
-            Offensive-zone coordinates: the attacking net is at the right of this map.
-            The left circle is the shooter’s left when facing that net (positive y).
-            A left-shot player’s natural one-timer is from the right circle; a right-shot
-            player’s is from the left circle.
+            The attacking net is on the right. A left shot’s one-timer comes from the right circle; a right shot’s comes from the left.
           </p>
         </div>
         <StatTable
@@ -45,13 +42,18 @@ export function HandednessView({ payload, sort, onSort }) {
           rowClassName={(row) => (!row.qualified || !row.key ? "thin" : "")}
         />
       </section>
-      <section className="tables">
+      <div className="hand-top">
+      <section className="rink-panel hand-diagram">
+        <div className="panel-head">
+          <h2>One-timer geometry</h2>
+          <p>Shooting percentage and shot share at each flank. Off-hand is the far circle for that stick.</p>
+        </div>
+        <FlankDiagram rows={payload.by_flank} />
+      </section>
+      <section className="tables hand-flank">
         <div className="panel-head">
           <h2>Hand × flank</h2>
-          <p>
-            Share is that cell’s shots divided by all unblocked power-play shots from that
-            handedness. Off-hand circle rows are the classic bumper-to-flank one-timer look.
-          </p>
+          <p>Share is this cell’s shots divided by that handedness. Off-hand circle is the one-timer flank.</p>
         </div>
         <StatTable
           columns={FLANK_COLUMNS}
@@ -69,17 +71,8 @@ export function HandednessView({ payload, sort, onSort }) {
           }}
         />
       </section>
-      <section className="rink-panel">
-        <div className="panel-head">
-          <h2>One-timer geometry</h2>
-          <p>
-            Labels are shooting percentage (and shot share) for each handedness at that flank.
-            Off-hand means the far circle relative to the stick.
-          </p>
-        </div>
-        <FlankDiagram rows={payload.by_flank} />
-      </section>
-      <section className="team-panel">
+      </div>
+      <section className="team-panel hand-players">
         <div className="panel-head">
           <h2>Qualified shooters</h2>
           <p>

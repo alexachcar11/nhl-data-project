@@ -250,6 +250,49 @@ legend {
   background: var(--paper);
 }
 
+.hand-layout {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+}
+
+.hand-top {
+  display: grid;
+  grid-template-columns: min(400px, 38%) minmax(0, 1fr);
+  gap: 16px 24px;
+  align-items: stretch;
+}
+
+.hand-flank {
+  display: flex;
+  flex-direction: column;
+  height: 0;
+  min-height: 100%;
+  min-width: 0;
+}
+
+.hand-flank .table-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.hand-flank thead th,
+.hand-players thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--paper);
+}
+
+.hand-layout .hand-diagram { width: 100%; }
+
+.hand-layout .panel-head p { margin-bottom: 8px; }
+
+.hand-players .table-scroll {
+  max-height: 360px;
+  overflow: auto;
+}
+
 .identity-cards {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
@@ -450,6 +493,7 @@ footer a { color: var(--blue); }
 
 @media (max-width: 860px) {
   h1 { font-size: 2.1rem; }
-  .layout { grid-template-columns: 1fr; }
+  .layout, .hand-layout, .hand-top { grid-template-columns: 1fr; }
+  .hand-flank { height: auto; }
   .filter-group { flex-wrap: wrap; }
 }
