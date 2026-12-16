@@ -18,7 +18,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.request import Request, urlopen
 
-from pp_shots.catalog import USER_AGENT, current_season_start, default_seasons, first_available_url, remote_modified
+from pp_shots.catalog import (
+    USER_AGENT,
+    current_season_start,
+    default_seasons,
+    first_available_url,
+    remote_modified,
+    schedule_game_dates,
+)
 from pp_shots.zones import power_play_strength, zone_for
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -29,6 +36,7 @@ COLUMN_CANDIDATES = {
     "season": ("season",),
     "is_playoff": ("isPlayoffGame",),
     "game_id": ("game_id",),
+    "game_date": ("gameDate", "game_date", "gameDateTime"),
     "team": ("team",),
     "is_home": ("isHomeTeam",),
     "goal": ("goal",),
@@ -78,14 +86,15 @@ REQUIRED = (
 SHOT_EVENTS = {"SHOT", "GOAL", "MISS"}
 INSERT_SQL = """
 INSERT INTO shots (
-    season, game_id, team_code, opponent_code, shooter_id, shooter_name, shooter_hand, shooter_position,
+    season, game_id, game_date, team_code, opponent_code, shooter_id, shooter_name, shooter_hand, shooter_position,
     goal, shot_type, x, y, xg,
     is_power_play, strength, zone, shooting_skaters, defending_skaters,
     shot_rebound, shot_rush, time_since_last_event, last_event_category, last_event_shot,
     period, period_time, time_remaining, sequence_bucket, timing_bucket,
     shot_key, first_seen_at, last_seen_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(shot_key) DO UPDATE SET
+    game_date = excluded.game_date,
     team_code = excluded.team_code,
     opponent_code = excluded.opponent_code,
     shooter_name = excluded.shooter_name,
@@ -117,6 +126,7 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS shots (
     season INTEGER NOT NULL,
     game_id INTEGER,
+    game_date TEXT,
     team_code TEXT,
     opponent_code TEXT,
     shooter_id INTEGER,
@@ -156,6 +166,12 @@ CREATE TABLE IF NOT EXISTS ingest_meta (
 CREATE TABLE IF NOT EXISTS app_state (
     key TEXT PRIMARY KEY,
     value TEXT
+);
+CREATE TABLE IF NOT EXISTS game_dates (
+    season INTEGER NOT NULL,
+    game_id INTEGER NOT NULL,
+    game_date TEXT NOT NULL,
+    PRIMARY KEY (season, game_id)
 );
 CREATE INDEX IF NOT EXISTS idx_pp ON shots (is_power_play, season, strength, team_code);
 CREATE INDEX IF NOT EXISTS idx_pp_shooter ON shots (is_power_play, season, shooter_id);
@@ -249,6 +265,21 @@ def as_float(value: str | None) -> float | None:
     if value is None or value == "":
         return None
     return float(value)
+
+
+def normalize_game_date(value: str | None) -> str | None:
+    """MoneyPuck gameDate is usually YYYYMMDD; store ISO dates for range filters."""
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    if len(text) >= 10 and text[4] == "-" and text[7] == "-":
+        return text[:10]
+    digits = "".join(character for character in text if character.isdigit())
+    if len(digits) >= 8:
+        return f"{digits[:4]}-{digits[4:6]}-{digits[6:8]}"
+    return None
 
 
 def normalize_hand(value: str | None) -> str | None:
@@ -436,11 +467,13 @@ def load_zip(connection: sqlite3.Connection, path: Path, seen_at: str) -> tuple[
                 remaining = optional_float(row, columns, "time_remaining")
                 season = as_int(row.get(columns["season"]))
                 game_id = as_int(row.get(columns["game_id"])) if "game_id" in columns else None
+                game_date = normalize_game_date(optional_text(row, columns, "game_date"))
                 key = make_shot_key(season, game_id, period, period_time, shooter_id, x, y, shot_type, goal)
                 batch.append(
                     (
                         season,
                         game_id,
+                        game_date,
                         shooting_club(row, columns, team),
                         opponent_club(row, columns, team),
                         shooter_id,
@@ -518,7 +551,75 @@ def connect_db() -> sqlite3.Connection:
             connection.commit()
     connection.executescript(SCHEMA)
     _migrate_shot_identity(connection)
+    _migrate_game_date(connection)
     return connection
+
+
+def _migrate_game_date(connection: sqlite3.Connection) -> None:
+    columns = {row[1] for row in connection.execute("PRAGMA table_info(shots)")}
+    if "game_date" not in columns:
+        connection.execute("ALTER TABLE shots ADD COLUMN game_date TEXT")
+    connection.execute("CREATE INDEX IF NOT EXISTS idx_shots_game_date ON shots (game_date)")
+    connection.commit()
+
+
+def fill_game_dates(connection: sqlite3.Connection, seasons: tuple[int, ...]) -> None:
+    """Attach NHL schedule dates to shots. MoneyPuck files do not include gameDate."""
+    _migrate_game_date(connection)
+    connection.execute(
+        """
+        CREATE TABLE IF NOT EXISTS game_dates (
+            season INTEGER NOT NULL,
+            game_id INTEGER NOT NULL,
+            game_date TEXT NOT NULL,
+            PRIMARY KEY (season, game_id)
+        )
+        """
+    )
+    for season in seasons:
+        missing = connection.execute(
+            """
+            SELECT COUNT(*) FROM shots
+            WHERE season = ? AND (game_date IS NULL OR game_date = '')
+            """,
+            (season,),
+        ).fetchone()[0]
+        stored = connection.execute(
+            "SELECT COUNT(*) FROM game_dates WHERE season = ?",
+            (season,),
+        ).fetchone()[0]
+        if missing == 0 and stored:
+            continue
+        print(f"{season}: fetching NHL schedule dates")
+        mapping = schedule_game_dates(season)
+        if not mapping:
+            print(f"{season}: no schedule dates returned")
+            continue
+        connection.executemany(
+            """
+            INSERT INTO game_dates (season, game_id, game_date)
+            VALUES (?, ?, ?)
+            ON CONFLICT(season, game_id) DO UPDATE SET game_date = excluded.game_date
+            """,
+            [(season, game_id, game_date) for game_id, game_date in mapping.items()],
+        )
+        connection.execute(
+            """
+            UPDATE shots
+            SET game_date = (
+                SELECT game_date FROM game_dates
+                WHERE game_dates.season = shots.season AND game_dates.game_id = shots.game_id
+            )
+            WHERE season = ? AND (game_date IS NULL OR game_date = '')
+            """,
+            (season,),
+        )
+        dated = connection.execute(
+            "SELECT COUNT(*) FROM shots WHERE season = ? AND game_date IS NOT NULL AND game_date != ''",
+            (season,),
+        ).fetchone()[0]
+        print(f"{season}: dated {dated:,} shots ({len(mapping):,} scheduled games)")
+    connection.commit()
 
 
 def _migrate_shot_identity(connection: sqlite3.Connection) -> None:
@@ -659,6 +760,7 @@ def ensure_data(seasons: tuple[int, ...] | None = None) -> tuple[int, ...]:
                 print(f"{season}: already in the database")
                 continue
             new_rows += load_season(connection, season, refresh=False, seen_at=seen_at)
+        fill_game_dates(connection, requested)
         if new_rows and previous_refresh:
             set_state(connection, "highlight_since", previous_refresh)
             set_state(connection, "last_refresh_at", seen_at)

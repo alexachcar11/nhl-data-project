@@ -427,13 +427,43 @@ select, button.linkish {
   color: inherit;
 }
 
-select {
+select,
+input[type="date"] {
   width: 14rem;
   max-width: 100%;
   padding: 6px 8px;
   background: var(--card);
   border: 1px solid var(--line);
   border-radius: 6px;
+}
+
+.date-range-inputs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px 12px;
+}
+
+.date-range-inputs label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.date-range-caption {
+  color: var(--muted);
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.date-range-inputs input[type="date"] {
+  width: 11.5rem;
+}
+
+.date-range-clear {
+  margin-bottom: 8px;
 }
 
 th [data-sort] { cursor: pointer; font-weight: 700; letter-spacing: 0.06em; text-decoration: none; text-transform: uppercase; }

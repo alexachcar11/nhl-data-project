@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import math
+import re
 import sqlite3
+from datetime import date as date_cls
 from pathlib import Path
 
 from pp_shots.catalog import team_names
@@ -18,6 +20,9 @@ MIN_PLAYER = 20
 MIN_PRIOR = 30
 MIN_HEX = 30
 HEX_SIZE = 7.5
+LEAGUE_SHOTS_REF = 20000
+MIN_QUALIFIED = 3
+ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 STRENGTH_LABELS = {
     "5v4": "5-on-4",
@@ -65,12 +70,16 @@ def meta(connection: sqlite3.Connection) -> dict:
             "label": season_label(row["season"]),
             "shots": row["shots"],
             "power_play": row["power_play"],
+            "min_date": row["min_date"],
+            "max_date": row["max_date"],
         }
         for row in connection.execute(
             """
             SELECT season,
                    COUNT(*) AS shots,
-                   SUM(is_power_play) AS power_play
+                   SUM(is_power_play) AS power_play,
+                   MIN(game_date) AS min_date,
+                   MAX(game_date) AS max_date
             FROM shots
             GROUP BY season
             ORDER BY season
@@ -106,11 +115,16 @@ def meta(connection: sqlite3.Connection) -> dict:
         ),
         key=lambda team: team["label"],
     )
+    dated = [row for row in seasons if row.get("min_date") and row.get("max_date")]
     return {
         "seasons": seasons,
         "strengths": strengths,
         "teams": teams,
         "min_attempts": MIN_ATTEMPTS,
+        "date_range": {
+            "min": min((row["min_date"] for row in dated), default=None),
+            "max": max((row["max_date"] for row in dated), default=None),
+        },
     }
 
 
@@ -120,7 +134,47 @@ def _require_opponent_code(connection: sqlite3.Connection) -> None:
         raise ValueError("Restart the server to reload shot files with defending teams.")
 
 
-def _filters(seasons: list[int], strength: str, team: str | None = None) -> tuple[str, list]:
+def parse_iso_date(value: str | None) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    if not ISO_DATE.match(text):
+        raise ValueError("Dates must be YYYY-MM-DD")
+    try:
+        date_cls.fromisoformat(text)
+    except ValueError as error:
+        raise ValueError("Dates must be YYYY-MM-DD") from error
+    return text
+
+
+def _date_bounds(start_date: str | None, end_date: str | None) -> tuple[str | None, str | None]:
+    start = parse_iso_date(start_date)
+    end = parse_iso_date(end_date)
+    if start and end and start > end:
+        raise ValueError("Start date must be on or before end date")
+    return start, end
+
+
+def _apply_dates(sql: str, params: list, start_date: str | None, end_date: str | None) -> tuple[str, list]:
+    start, end = _date_bounds(start_date, end_date)
+    if start:
+        sql += " AND game_date IS NOT NULL AND game_date >= ?"
+        params.append(start)
+    if end:
+        sql += " AND game_date IS NOT NULL AND game_date <= ?"
+        params.append(end)
+    return sql, params
+
+
+def _filters(
+    seasons: list[int],
+    strength: str,
+    team: str | None = None,
+    start_date: str | None = None,
+    end_date: str | None = None,
+) -> tuple[str, list]:
     if not seasons:
         raise ValueError("Choose at least one season")
     placeholders = ", ".join("?" for _ in seasons)
@@ -132,10 +186,16 @@ def _filters(seasons: list[int], strength: str, team: str | None = None) -> tupl
     if team and team != "all":
         sql += " AND team_code = ?"
         params.append(team)
-    return sql, params
+    return _apply_dates(sql, params, start_date, end_date)
 
 
-def _pk_filters(seasons: list[int], strength: str, team: str | None = None) -> tuple[str, list]:
+def _pk_filters(
+    seasons: list[int],
+    strength: str,
+    team: str | None = None,
+    start_date: str | None = None,
+    end_date: str | None = None,
+) -> tuple[str, list]:
     if not seasons:
         raise ValueError("Choose at least one season")
     placeholders = ", ".join("?" for _ in seasons)
@@ -147,10 +207,26 @@ def _pk_filters(seasons: list[int], strength: str, team: str | None = None) -> t
     if team and team != "all":
         sql += " AND opponent_code = ?"
         params.append(team)
-    return sql, params
+    return _apply_dates(sql, params, start_date, end_date)
 
 
-def _zone_rows(connection: sqlite3.Connection, where: str, params: list) -> list[dict]:
+def relative_min(total_shots: int, floor: int, hard_floor: int = MIN_QUALIFIED) -> int:
+    """Scale a full-league sample cutoff down when the current view is smaller.
+
+    Same rule as rink hexes: floor at `hard_floor`, never above the original cutoff.
+    """
+    if total_shots <= 0:
+        return floor
+    scaled = floor * min(1.0, total_shots / LEAGUE_SHOTS_REF)
+    return max(hard_floor, int(scaled + 0.5))
+
+
+def _zone_rows(
+    connection: sqlite3.Connection,
+    where: str,
+    params: list,
+    min_attempts: int = MIN_ATTEMPTS,
+) -> list[dict]:
     by_zone = []
     zone_map = {row["bucket"]: row for row in _grouped(connection, where, params, "zone")}
     for zone in ZONE_ORDER:
@@ -165,6 +241,7 @@ def _zone_rows(connection: sqlite3.Connection, where: str, params: list) -> list
                 row["goals"],
                 row["xg_sum"],
                 row["xg_n"],
+                min_attempts=min_attempts,
             )
         )
     return by_zone
@@ -178,6 +255,7 @@ def _rate_row(
     xg_sum: float,
     xg_n: int,
     share_of: int | None = None,
+    min_attempts: int = MIN_ATTEMPTS,
 ) -> dict:
     mean_xg = (xg_sum / xg_n) if xg_n else None
     gax = (goals - xg_sum) if xg_n else None
@@ -190,7 +268,7 @@ def _rate_row(
         "mean_xg": mean_xg,
         "gax": gax,
         "share": (attempts / share_of) if share_of else None,
-        "qualified": attempts >= MIN_ATTEMPTS,
+        "qualified": attempts >= min_attempts,
     }
 
 
@@ -289,8 +367,11 @@ def _headline(
     strength: str,
     seasons: list[int],
     team: str | None = None,
+    start_date: str | None = None,
+    end_date: str | None = None,
+    min_attempts: int = MIN_ATTEMPTS,
 ) -> str:
-    span = _season_span(seasons)
+    span = _season_span(seasons, start_date, end_date)
     strength_name = STRENGTH_LABELS.get(strength, strength)
     club = f"For {team_name(team)}, " if team and team != "all" else ""
     if overall["attempts"] == 0:
@@ -308,7 +389,7 @@ def _headline(
     if not qualified_types:
         return (
             f"{span}, {strength_name.lower()}: {overall['attempts']:,} unblocked shots "
-            f"scored at {overall_pct}. No shot type has {MIN_ATTEMPTS} attempts yet."
+            f"scored at {overall_pct}. No shot type has {min_attempts} attempts yet."
         )
     best_type = max(qualified_types, key=lambda row: row["sh_pct"])
     lead = "on" if club else "On"
@@ -331,11 +412,25 @@ def _headline(
     return sentence
 
 
-def _season_span(seasons: list[int]) -> str:
+def _season_span(
+    seasons: list[int],
+    start_date: str | None = None,
+    end_date: str | None = None,
+) -> str:
     ordered = sorted(seasons)
     if len(ordered) == 1:
-        return season_label(ordered[0])
-    return f"{season_label(ordered[0])} through {season_label(ordered[-1])}"
+        span = season_label(ordered[0])
+    else:
+        span = f"{season_label(ordered[0])} through {season_label(ordered[-1])}"
+    if start_date and end_date:
+        if start_date == end_date:
+            return f"{span}, {start_date}"
+        return f"{span}, {start_date} to {end_date}"
+    if start_date:
+        return f"{span}, from {start_date}"
+    if end_date:
+        return f"{span}, through {end_date}"
+    return span
 
 
 def _pct(value: float | None) -> str:
@@ -359,7 +454,14 @@ def _overall(connection: sqlite3.Connection, where: str, params: list, key: str,
     return _rate_row(key, label, row["attempts"], row["goals"], row["xg_sum"], row["xg_n"])
 
 
-def compare(seasons: list[int], strength: str, team_a: str, team_b: str) -> dict:
+def compare(
+    seasons: list[int],
+    strength: str,
+    team_a: str,
+    team_b: str,
+    start_date: str | None = None,
+    end_date: str | None = None,
+) -> dict:
     """Shot maps for two clubs, each in its own attacking end of a full rink."""
     if strength not in STRENGTH_LABELS:
         raise ValueError(f"Unknown strength: {strength}")
@@ -371,7 +473,7 @@ def compare(seasons: list[int], strength: str, team_a: str, team_b: str) -> dict
     try:
         sides = []
         for code, side in ((team_a, "left"), (team_b, "right")):
-            where, params = _filters(seasons, strength, code)
+            where, params = _filters(seasons, strength, code, start_date, end_date)
             label = team_name(code)
             sides.append(
                 {
@@ -382,7 +484,7 @@ def compare(seasons: list[int], strength: str, team_a: str, team_b: str) -> dict
                     "hexes": hex_bins(connection, where, params),
                 }
             )
-        where, params = _filters(seasons, strength)
+        where, params = _filters(seasons, strength, start_date=start_date, end_date=end_date)
         where = f"{where} AND team_code IN (?, ?)"
         params.extend([team_a, team_b])
         payload = {
@@ -395,7 +497,12 @@ def compare(seasons: list[int], strength: str, team_a: str, team_b: str) -> dict
         connection.close()
 
 
-def _team_rates(connection: sqlite3.Connection, where: str, params: list) -> list[dict]:
+def _team_rates(
+    connection: sqlite3.Connection,
+    where: str,
+    params: list,
+    min_attempts: int = MIN_ATTEMPTS,
+) -> list[dict]:
     return _sort_rates(
         [
             _rate_row(
@@ -405,13 +512,19 @@ def _team_rates(connection: sqlite3.Connection, where: str, params: list) -> lis
                 row["goals"],
                 row["xg_sum"],
                 row["xg_n"],
+                min_attempts=min_attempts,
             )
             for row in _grouped(connection, where, params, "team_code")
         ]
     )
 
 
-def _type_rates(connection: sqlite3.Connection, where: str, params: list) -> list[dict]:
+def _type_rates(
+    connection: sqlite3.Connection,
+    where: str,
+    params: list,
+    min_attempts: int = MIN_ATTEMPTS,
+) -> list[dict]:
     return _sort_rates(
         [
             _rate_row(
@@ -421,13 +534,19 @@ def _type_rates(connection: sqlite3.Connection, where: str, params: list) -> lis
                 row["goals"],
                 row["xg_sum"],
                 row["xg_n"],
+                min_attempts=min_attempts,
             )
             for row in _grouped(connection, where, params, "shot_type")
         ]
     )
 
 
-def _zone_rates(connection: sqlite3.Connection, where: str, params: list) -> list[dict]:
+def _zone_rates(
+    connection: sqlite3.Connection,
+    where: str,
+    params: list,
+    min_attempts: int = MIN_ATTEMPTS,
+) -> list[dict]:
     by_zone = []
     zone_rows = {row["bucket"]: row for row in _grouped(connection, where, params, "zone")}
     for zone in ZONE_ORDER:
@@ -442,22 +561,32 @@ def _zone_rates(connection: sqlite3.Connection, where: str, params: list) -> lis
                 row["goals"],
                 row["xg_sum"],
                 row["xg_n"],
+                min_attempts=min_attempts,
             )
         )
     return by_zone
 
 
-def summary(seasons: list[int], strength: str, team: str = "all") -> dict:
+def summary(
+    seasons: list[int],
+    strength: str,
+    team: str = "all",
+    start_date: str | None = None,
+    end_date: str | None = None,
+) -> dict:
     if strength not in STRENGTH_LABELS:
         raise ValueError(f"Unknown strength: {strength}")
     connection = connect()
     try:
-        league_where, league_params = _filters(seasons, strength)
-        where, params = _filters(seasons, strength, team)
-        by_team = _team_rates(connection, league_where, league_params)
+        league_where, league_params = _filters(seasons, strength, start_date=start_date, end_date=end_date)
+        where, params = _filters(seasons, strength, team, start_date, end_date)
+        league_n = _overall(connection, league_where, league_params, "league", "League")["attempts"]
         overall = _overall(connection, where, params, "all", "All shots")
-        by_type = _type_rates(connection, where, params)
-        by_zone = _zone_rates(connection, where, params)
+        min_league = relative_min(league_n, MIN_ATTEMPTS)
+        min_view = relative_min(overall["attempts"], MIN_ATTEMPTS)
+        by_team = _team_rates(connection, league_where, league_params, min_league)
+        by_type = _type_rates(connection, where, params, min_view)
+        by_zone = _zone_rates(connection, where, params, min_view)
         by_type_zone = []
         for row in connection.execute(
             f"""
@@ -479,6 +608,7 @@ def summary(seasons: list[int], strength: str, team: str = "all") -> dict:
                 row["goals"],
                 row["xg_sum"],
                 row["xg_n"],
+                min_attempts=min_view,
             )
             rate["shot_type"] = row["shot_type"]
             rate["shot_label"] = pretty_shot_type(row["shot_type"])
@@ -490,7 +620,7 @@ def summary(seasons: list[int], strength: str, team: str = "all") -> dict:
             "strength": strength,
             "strength_label": STRENGTH_LABELS[strength],
             "team": team,
-            "min_attempts": MIN_ATTEMPTS,
+            "min_attempts": min_view,
             "min_hex": MIN_HEX,
             "zones": [{"id": zone, "label": ZONE_LABELS[zone]} for zone in ZONE_ORDER],
             "overall": overall,
@@ -499,7 +629,9 @@ def summary(seasons: list[int], strength: str, team: str = "all") -> dict:
             "by_zone": by_zone,
             "by_type_zone": by_type_zone,
             "hexes": hex_bins(connection, where, params),
-            "headline": _headline(by_type, by_type_zone, overall, strength, seasons, team),
+            "headline": _headline(
+                by_type, by_type_zone, overall, strength, seasons, team, start_date, end_date, min_view
+            ),
         }
         with_highlights(connection, payload, where, params, "league")
         types_only = with_highlights(connection, {}, where, params, "types")
@@ -510,8 +642,16 @@ def summary(seasons: list[int], strength: str, team: str = "all") -> dict:
         connection.close()
 
 
-def _sequence_headline(by_sequence: list[dict], overall: dict, strength: str, seasons: list[int], team: str | None) -> str:
-    span = _season_span(seasons)
+def _sequence_headline(
+    by_sequence: list[dict],
+    overall: dict,
+    strength: str,
+    seasons: list[int],
+    team: str | None,
+    start_date: str | None = None,
+    end_date: str | None = None,
+) -> str:
+    span = _season_span(seasons, start_date, end_date)
     strength_name = STRENGTH_LABELS.get(strength, strength)
     club = f"For {team_name(team)}, " if team and team != "all" else ""
     if overall["attempts"] == 0:
@@ -538,7 +678,13 @@ def _sequence_headline(by_sequence: list[dict], overall: dict, strength: str, se
     )
 
 
-def sequence(seasons: list[int], strength: str, team: str = "all") -> dict:
+def sequence(
+    seasons: list[int],
+    strength: str,
+    team: str = "all",
+    start_date: str | None = None,
+    end_date: str | None = None,
+) -> dict:
     if strength not in STRENGTH_LABELS:
         raise ValueError(f"Unknown strength: {strength}")
     connection = connect()
@@ -546,9 +692,10 @@ def sequence(seasons: list[int], strength: str, team: str = "all") -> dict:
         columns = {row[1] for row in connection.execute("PRAGMA table_info(shots)")}
         if "sequence_bucket" not in columns:
             raise ValueError("Restart the server to reload shot files with sequence fields.")
-        where, params = _filters(seasons, strength, team)
+        where, params = _filters(seasons, strength, team, start_date, end_date)
         overall = _overall(connection, where, params, "all", "All shots")
         total = overall["attempts"]
+        min_view = relative_min(total, MIN_ATTEMPTS)
         seq_rows = {
             row["bucket"]: row for row in _grouped(connection, where, params, "sequence_bucket")
         }
@@ -566,6 +713,7 @@ def sequence(seasons: list[int], strength: str, team: str = "all") -> dict:
                     row["xg_sum"],
                     row["xg_n"],
                     share_of=total,
+                    min_attempts=min_view,
                 )
             )
         for key, row in seq_rows.items():
@@ -580,6 +728,7 @@ def sequence(seasons: list[int], strength: str, team: str = "all") -> dict:
                     row["xg_sum"],
                     row["xg_n"],
                     share_of=total,
+                    min_attempts=min_view,
                 )
             )
         by_sequence_zone = []
@@ -604,6 +753,7 @@ def sequence(seasons: list[int], strength: str, team: str = "all") -> dict:
                 row["xg_sum"],
                 row["xg_n"],
                 share_of=total,
+                min_attempts=min_view,
             )
             rate["sequence"] = row["sequence_bucket"]
             rate["sequence_label"] = SEQUENCE_LABELS.get(row["sequence_bucket"], row["sequence_bucket"])
@@ -628,6 +778,7 @@ def sequence(seasons: list[int], strength: str, team: str = "all") -> dict:
                         row["xg_sum"],
                         row["xg_n"],
                         share_of=total,
+                        min_attempts=min_view,
                     )
                 )
         payload = {
@@ -635,20 +786,25 @@ def sequence(seasons: list[int], strength: str, team: str = "all") -> dict:
             "strength": strength,
             "strength_label": STRENGTH_LABELS[strength],
             "team": team,
-            "min_attempts": MIN_ATTEMPTS,
+            "min_attempts": min_view,
             "zones": [{"id": zone, "label": ZONE_LABELS[zone]} for zone in ZONE_ORDER],
             "overall": overall,
             "by_sequence": by_sequence,
             "by_sequence_zone": by_sequence_zone,
             "by_timing": by_timing,
-            "headline": _sequence_headline(by_sequence, overall, strength, seasons, team),
+            "headline": _sequence_headline(by_sequence, overall, strength, seasons, team, start_date, end_date),
         }
         return with_highlights(connection, payload, where, params, "sequence")
     finally:
         connection.close()
 
 
-def _player_groups(connection: sqlite3.Connection, where: str, params: list) -> list[dict]:
+def _player_groups(
+    connection: sqlite3.Connection,
+    where: str,
+    params: list,
+    min_attempts: int = MIN_PLAYER,
+) -> list[dict]:
     teams: dict[int, dict[str, int]] = {}
     names: dict[int, str] = {}
     totals: dict[int, list[float]] = {}
@@ -682,23 +838,39 @@ def _player_groups(connection: sqlite3.Connection, where: str, params: list) -> 
     for shooter, (attempts, goals, xg_sum, xg_n) in totals.items():
         clubs = sorted(teams.get(shooter, {}).items(), key=lambda item: (-item[1], item[0]))
         codes = [code for code, _ in clubs if code]
-        rate = _rate_row(str(shooter), names[shooter], int(attempts), int(goals), xg_sum, int(xg_n))
+        rate = _rate_row(
+            str(shooter),
+            names[shooter],
+            int(attempts),
+            int(goals),
+            xg_sum,
+            int(xg_n),
+            min_attempts=min_attempts,
+        )
         rate["player_id"] = shooter
         rate["team"] = codes[0] if codes else ""
         rate["team_label"] = " / ".join(team_name(code) for code in codes[:2]) if codes else "—"
-        rate["qualified"] = attempts >= MIN_PLAYER
+        rate["qualified"] = attempts >= min_attempts
         rows.append(rate)
     return rows
 
 
-def _player_headline(rows: list[dict], strength: str, season: int, team: str | None) -> str:
+def _player_headline(
+    rows: list[dict],
+    strength: str,
+    season: int,
+    team: str | None,
+    start_date: str | None = None,
+    end_date: str | None = None,
+    min_attempts: int = MIN_PLAYER,
+) -> str:
     strength_name = STRENGTH_LABELS.get(strength, strength)
-    span = season_label(season)
+    span = _season_span([season], start_date, end_date)
     club = f" for {team_name(team)}" if team and team != "all" else ""
     qualified = [row for row in rows if row["qualified"]]
     if not qualified:
         return (
-            f"No shooter{club} has {MIN_PLAYER} unblocked {strength_name.lower()} shots in {span} yet."
+            f"No shooter{club} has {min_attempts} unblocked {strength_name.lower()} shots in {span} yet."
         )
     best = max(qualified, key=lambda row: row["gax"] if row["gax"] is not None else float("-inf"))
     sentence = (
@@ -828,22 +1000,29 @@ def _fingerprint(
     return row
 
 
-def identity(seasons: list[int], strength: str, team: str = "all") -> dict:
+def identity(
+    seasons: list[int],
+    strength: str,
+    team: str = "all",
+    start_date: str | None = None,
+    end_date: str | None = None,
+) -> dict:
     """Where clubs shoot from and what they shoot, versus the league mix."""
     if strength not in STRENGTH_LABELS:
         raise ValueError(f"Unknown strength: {strength}")
     connection = connect()
     try:
-        league_where, league_params = _filters(seasons, strength)
+        league_where, league_params = _filters(seasons, strength, start_date=start_date, end_date=end_date)
         league_overall = _overall(connection, league_where, league_params, "league", "League")
         league_total = league_overall["attempts"]
+        min_league = relative_min(league_total, MIN_ATTEMPTS)
         league_zones = _annotate_shares(
-            _zone_rates(connection, league_where, league_params),
+            _zone_rates(connection, league_where, league_params, min_league),
             league_total,
             {},
         )
         league_types = _annotate_shares(
-            _type_rates(connection, league_where, league_params),
+            _type_rates(connection, league_where, league_params, min_league),
             league_total,
             {},
         )
@@ -857,14 +1036,18 @@ def identity(seasons: list[int], strength: str, team: str = "all") -> dict:
             row["share_delta"] = 0.0 if row["share"] is not None else None
 
         by_team = []
-        for club in _team_rates(connection, league_where, league_params):
+        for club in _team_rates(connection, league_where, league_params, min_league):
             if not club["key"]:
                 continue
-            where, params = _filters(seasons, strength, club["key"])
-            zones = _annotate_shares(_zone_rates(connection, where, params), club["attempts"], zone_league)
-            types = _annotate_shares(_type_rates(connection, where, params), club["attempts"], type_league)
+            where, params = _filters(seasons, strength, club["key"], start_date, end_date)
+            zones = _annotate_shares(
+                _zone_rates(connection, where, params, min_league), club["attempts"], zone_league
+            )
+            types = _annotate_shares(
+                _type_rates(connection, where, params, min_league), club["attempts"], type_league
+            )
             by_team.append(
-                _fingerprint(club["key"], club["label"], club, zones, types, strength, MIN_ATTEMPTS)
+                _fingerprint(club["key"], club["label"], club, zones, types, strength, min_league)
             )
         by_team.sort(
             key=lambda row: (
@@ -896,7 +1079,7 @@ def identity(seasons: list[int], strength: str, team: str = "all") -> dict:
             "strength": strength,
             "strength_label": STRENGTH_LABELS[strength],
             "team": team,
-            "min_attempts": MIN_ATTEMPTS,
+            "min_attempts": min_league,
             "league": {
                 "overall": league_overall,
                 "by_zone": league_zones,
@@ -905,13 +1088,23 @@ def identity(seasons: list[int], strength: str, team: str = "all") -> dict:
             "by_team": by_team,
             "headline": headline,
         }
-        id_where, id_params = _filters(seasons, strength, team) if team and team != "all" else (league_where, league_params)
+        id_where, id_params = (
+            _filters(seasons, strength, team, start_date, end_date)
+            if team and team != "all"
+            else (league_where, league_params)
+        )
         return with_highlights(connection, payload, id_where, id_params, "identity")
     finally:
         connection.close()
 
 
-def players(seasons: list[int], strength: str, team: str = "all") -> dict:
+def players(
+    seasons: list[int],
+    strength: str,
+    team: str = "all",
+    start_date: str | None = None,
+    end_date: str | None = None,
+) -> dict:
     if strength not in STRENGTH_LABELS:
         raise ValueError(f"Unknown strength: {strength}")
     connection = connect()
@@ -929,9 +1122,13 @@ def players(seasons: list[int], strength: str, team: str = "all") -> dict:
                     (current_season,),
                 )
             ]
-        current_where, current_params = _filters([current_season], strength, team)
+        current_where, current_params = _filters(
+            [current_season], strength, team, start_date, end_date
+        )
         prior_where, prior_params = _filters(prior_seasons, strength) if prior_seasons else ("1 = 0", [])
-        current_rows = _player_groups(connection, current_where, current_params)
+        view_n = _overall(connection, current_where, current_params, "current", "Current")["attempts"]
+        min_player = relative_min(view_n, MIN_PLAYER)
+        current_rows = _player_groups(connection, current_where, current_params, min_player)
         prior_map = {
             row["player_id"]: row
             for row in (_player_groups(connection, prior_where, prior_params) if prior_seasons else [])
@@ -966,10 +1163,12 @@ def players(seasons: list[int], strength: str, team: str = "all") -> dict:
             "strength": strength,
             "strength_label": STRENGTH_LABELS[strength],
             "team": team,
-            "min_attempts": MIN_PLAYER,
+            "min_attempts": min_player,
             "min_prior": MIN_PRIOR,
             "by_player": current_rows,
-            "headline": _player_headline(current_rows, strength, current_season, team),
+            "headline": _player_headline(
+                current_rows, strength, current_season, team, start_date, end_date, min_player
+            ),
         }
         return with_highlights(connection, payload, current_where, current_params, "players")
     finally:
@@ -1028,7 +1227,12 @@ def _league_type_zone_priors(
     return type_zone, zones, (overall_attempts, overall_goals)
 
 
-def _current_shooter_mix(connection: sqlite3.Connection, where: str, params: list) -> list[dict]:
+def _current_shooter_mix(
+    connection: sqlite3.Connection,
+    where: str,
+    params: list,
+    min_attempts: int = MIN_PLAYER,
+) -> list[dict]:
     teams: dict[int, dict[str, int]] = {}
     names: dict[int, str] = {}
     totals: dict[int, list[float]] = {}
@@ -1064,24 +1268,41 @@ def _current_shooter_mix(connection: sqlite3.Connection, where: str, params: lis
     for shooter, (attempts, goals, xg_sum, xg_n, mix) in totals.items():
         clubs = sorted(teams.get(shooter, {}).items(), key=lambda item: (-item[1], item[0]))
         codes = [code for code, _ in clubs if code]
-        rate = _rate_row(str(shooter), names[shooter], int(attempts), int(goals), xg_sum, int(xg_n))
+        rate = _rate_row(
+            str(shooter),
+            names[shooter],
+            int(attempts),
+            int(goals),
+            xg_sum,
+            int(xg_n),
+            min_attempts=min_attempts,
+        )
         rate["player_id"] = shooter
         rate["team"] = codes[0] if codes else ""
         rate["team_label"] = " / ".join(team_name(code) for code in codes[:2]) if codes else "—"
-        rate["qualified"] = attempts >= MIN_PLAYER
+        rate["qualified"] = attempts >= min_attempts
         rate["_mix"] = mix
         rows.append(rate)
     return rows
 
 
-def _regress_headline(rows: list[dict], strength: str, season: int, team: str | None, mode: str) -> str:
+def _regress_headline(
+    rows: list[dict],
+    strength: str,
+    season: int,
+    team: str | None,
+    mode: str,
+    start_date: str | None = None,
+    end_date: str | None = None,
+    min_attempts: int = MIN_PLAYER,
+) -> str:
     strength_name = STRENGTH_LABELS.get(strength, strength)
-    span = season_label(season)
+    span = _season_span([season], start_date, end_date)
     club = f" for {team_name(team)}" if team and team != "all" else ""
     qualified = [row for row in rows if row["qualified"] and row.get("shrunken_residual") is not None]
     if not qualified:
         return (
-            f"No shooter{club} has {MIN_PLAYER} unblocked {strength_name.lower()} shots in {span} yet."
+            f"No shooter{club} has {min_attempts} unblocked {strength_name.lower()} shots in {span} yet."
         )
     hottest = max(qualified, key=lambda row: row["shrunken_residual"])
     coldest = min(qualified, key=lambda row: row["shrunken_residual"])
@@ -1102,7 +1323,14 @@ def _regress_headline(rows: list[dict], strength: str, season: int, team: str | 
     )
 
 
-def regress(seasons: list[int], strength: str, team: str = "all", mode: str = "hottest") -> dict:
+def regress(
+    seasons: list[int],
+    strength: str,
+    team: str = "all",
+    mode: str = "hottest",
+    start_date: str | None = None,
+    end_date: str | None = None,
+) -> dict:
     if strength not in STRENGTH_LABELS:
         raise ValueError(f"Unknown strength: {strength}")
     if mode not in {"hottest", "coldest"}:
@@ -1122,11 +1350,15 @@ def regress(seasons: list[int], strength: str, team: str = "all", mode: str = "h
                     (current_season,),
                 )
             ]
-        league_where, league_params = _filters(seasons, strength)
+        league_where, league_params = _filters(seasons, strength, start_date=start_date, end_date=end_date)
         type_zone, zones, overall = _league_type_zone_priors(connection, league_where, league_params)
-        current_where, current_params = _filters([current_season], strength, team)
+        current_where, current_params = _filters(
+            [current_season], strength, team, start_date, end_date
+        )
         prior_where, prior_params = _filters(prior_seasons, strength) if prior_seasons else ("1 = 0", [])
-        current_rows = _current_shooter_mix(connection, current_where, current_params)
+        view_n = _overall(connection, current_where, current_params, "current", "Current")["attempts"]
+        min_player = relative_min(view_n, MIN_PLAYER)
+        current_rows = _current_shooter_mix(connection, current_where, current_params, min_player)
         prior_map = {
             row["player_id"]: row
             for row in (_player_groups(connection, prior_where, prior_params) if prior_seasons else [])
@@ -1182,11 +1414,13 @@ def regress(seasons: list[int], strength: str, team: str = "all", mode: str = "h
             "strength_label": STRENGTH_LABELS[strength],
             "team": team,
             "mode": mode,
-            "min_attempts": MIN_PLAYER,
+            "min_attempts": min_player,
             "min_cell": MIN_ATTEMPTS,
             "kappa": kappa,
             "by_player": current_rows,
-            "headline": _regress_headline(current_rows, strength, current_season, team, mode),
+            "headline": _regress_headline(
+                current_rows, strength, current_season, team, mode, start_date, end_date, min_player
+            ),
         }
         return with_highlights(connection, payload, current_where, current_params, "regress")
     finally:
@@ -1212,8 +1446,10 @@ def _handedness_headline(
     strength: str,
     seasons: list[int],
     team: str | None,
+    start_date: str | None = None,
+    end_date: str | None = None,
 ) -> str:
-    span = _season_span(seasons)
+    span = _season_span(seasons, start_date, end_date)
     strength_name = STRENGTH_LABELS.get(strength, strength)
     club = f" for {team_name(team)}" if team and team != "all" else ""
     if overall["attempts"] == 0:
@@ -1246,7 +1482,13 @@ def _handedness_headline(
     return lead + "; ".join(parts) + ". Positive y is the shooter's left when facing the attacking net."
 
 
-def handedness(seasons: list[int], strength: str, team: str = "all") -> dict:
+def handedness(
+    seasons: list[int],
+    strength: str,
+    team: str = "all",
+    start_date: str | None = None,
+    end_date: str | None = None,
+) -> dict:
     if strength not in STRENGTH_LABELS:
         raise ValueError(f"Unknown strength: {strength}")
     connection = connect()
@@ -1254,8 +1496,10 @@ def handedness(seasons: list[int], strength: str, team: str = "all") -> dict:
         columns = {row[1] for row in connection.execute("PRAGMA table_info(shots)")}
         if "shooter_hand" not in columns:
             raise ValueError("Restart the server to reload shot files with shooter handedness.")
-        where, params = _filters(seasons, strength, team)
+        where, params = _filters(seasons, strength, team, start_date, end_date)
         overall = _overall(connection, where, params, "all", "All shots")
+        min_view = relative_min(overall["attempts"], MIN_ATTEMPTS)
+        min_player = relative_min(overall["attempts"], MIN_HAND_PLAYER)
         by_hand = _sort_rates(
             [
                 _rate_row(
@@ -1265,6 +1509,7 @@ def handedness(seasons: list[int], strength: str, team: str = "all") -> dict:
                     row["goals"],
                     row["xg_sum"],
                     row["xg_n"],
+                    min_attempts=min_view,
                 )
                 for row in _grouped(connection, where, params, "shooter_hand")
             ]
@@ -1293,6 +1538,7 @@ def handedness(seasons: list[int], strength: str, team: str = "all") -> dict:
                 row["goals"],
                 row["xg_sum"],
                 row["xg_n"],
+                min_attempts=min_view,
             )
             rate["hand"] = hand
             rate["hand_label"] = _hand_label(hand)
@@ -1321,15 +1567,15 @@ def handedness(seasons: list[int], strength: str, team: str = "all") -> dict:
             "R", "Right shot", 0, 0, 0, 0
         )
 
-        players = _handedness_players(connection, where, params)
+        players = _handedness_players(connection, where, params, min_player)
         payload = {
             "seasons": seasons,
             "strength": strength,
             "strength_label": STRENGTH_LABELS[strength],
             "team": team,
-            "min_attempts": MIN_ATTEMPTS,
+            "min_attempts": min_view,
             "min_hex": MIN_HEX,
-            "min_player": MIN_HAND_PLAYER,
+            "min_player": min_player,
             "zones": [{"id": zone, "label": ZONE_LABELS[zone]} for zone in ZONE_ORDER],
             "flank_zones": [{"id": zone, "label": ZONE_LABELS[zone]} for zone in FLANK_ZONES],
             "overall": overall,
@@ -1340,7 +1586,7 @@ def handedness(seasons: list[int], strength: str, team: str = "all") -> dict:
             "right": {"overall": right_overall, "hexes": hex_right, "min_hex": MIN_HEX},
             "by_player": players,
             "headline": _handedness_headline(
-                by_hand_zone, by_hand, overall, strength, seasons, team
+                by_hand_zone, by_hand, overall, strength, seasons, team, start_date, end_date
             ),
         }
         return with_highlights(connection, payload, where, params, "handedness")
@@ -1348,7 +1594,12 @@ def handedness(seasons: list[int], strength: str, team: str = "all") -> dict:
         connection.close()
 
 
-def _handedness_players(connection: sqlite3.Connection, where: str, params: list) -> list[dict]:
+def _handedness_players(
+    connection: sqlite3.Connection,
+    where: str,
+    params: list,
+    min_attempts: int = MIN_HAND_PLAYER,
+) -> list[dict]:
     teams: dict[int, dict[str, int]] = {}
     names: dict[int, str] = {}
     hands: dict[int, str] = {}
@@ -1396,7 +1647,15 @@ def _handedness_players(connection: sqlite3.Connection, where: str, params: list
         off_zone = OFF_HAND_CIRCLE.get(hand)
         strong_zone = STRONG_CIRCLE.get(hand)
         flank_total = sum(zone_counts.values())
-        rate = _rate_row(str(shooter), names[shooter], int(attempts), int(goals), xg_sum, int(xg_n))
+        rate = _rate_row(
+            str(shooter),
+            names[shooter],
+            int(attempts),
+            int(goals),
+            xg_sum,
+            int(xg_n),
+            min_attempts=min_attempts,
+        )
         rate["player_id"] = shooter
         rate["team"] = codes[0] if codes else ""
         rate["team_label"] = " / ".join(team_name(code) for code in codes[:2]) if codes else "—"
@@ -1420,7 +1679,7 @@ def _handedness_players(connection: sqlite3.Connection, where: str, params: list
             if dominant
             else "—"
         )
-        rate["qualified"] = attempts >= MIN_HAND_PLAYER
+        rate["qualified"] = attempts >= min_attempts
         rows.append(rate)
     rows.sort(
         key=lambda row: (
@@ -1431,8 +1690,16 @@ def _handedness_players(connection: sqlite3.Connection, where: str, params: list
     )
     return rows
 
-def _pk_headline(overall: dict, by_zone: list[dict], strength: str, seasons: list[int], team: str | None) -> str:
-    span = _season_span(seasons)
+def _pk_headline(
+    overall: dict,
+    by_zone: list[dict],
+    strength: str,
+    seasons: list[int],
+    team: str | None,
+    start_date: str | None = None,
+    end_date: str | None = None,
+) -> str:
+    span = _season_span(seasons, start_date, end_date)
     strength_name = STRENGTH_LABELS.get(strength, strength)
     if overall["attempts"] == 0:
         subject = f"against {team_name(team)} " if team and team != "all" else ""
@@ -1459,14 +1726,24 @@ def _pk_headline(overall: dict, by_zone: list[dict], strength: str, seasons: lis
     return sentence
 
 
-def pk(seasons: list[int], strength: str, team: str = "all") -> dict:
+def pk(
+    seasons: list[int],
+    strength: str,
+    team: str = "all",
+    start_date: str | None = None,
+    end_date: str | None = None,
+) -> dict:
     if strength not in STRENGTH_LABELS:
         raise ValueError(f"Unknown strength: {strength}")
     connection = connect()
     try:
         _require_opponent_code(connection)
-        league_where, league_params = _pk_filters(seasons, strength)
-        where, params = _pk_filters(seasons, strength, team)
+        league_where, league_params = _pk_filters(seasons, strength, start_date=start_date, end_date=end_date)
+        where, params = _pk_filters(seasons, strength, team, start_date, end_date)
+        league_n = _overall(connection, league_where, league_params, "league", "League")["attempts"]
+        overall = _overall(connection, where, params, "all", "Allowed shots")
+        min_league = relative_min(league_n, MIN_ATTEMPTS)
+        min_view = relative_min(overall["attempts"], MIN_ATTEMPTS)
         by_team = _sort_rates(
             [
                 _rate_row(
@@ -1476,25 +1753,25 @@ def pk(seasons: list[int], strength: str, team: str = "all") -> dict:
                     row["goals"],
                     row["xg_sum"],
                     row["xg_n"],
+                    min_attempts=min_league,
                 )
                 for row in _grouped(connection, league_where, league_params, "opponent_code")
             ]
         )
-        overall = _overall(connection, where, params, "all", "Allowed shots")
-        by_zone = _zone_rows(connection, where, params)
+        by_zone = _zone_rows(connection, where, params, min_view)
         payload = {
             "seasons": seasons,
             "strength": strength,
             "strength_label": STRENGTH_LABELS[strength],
             "team": team,
-            "min_attempts": MIN_ATTEMPTS,
+            "min_attempts": min_view,
             "min_hex": MIN_HEX,
             "zones": [{"id": zone, "label": ZONE_LABELS[zone]} for zone in ZONE_ORDER],
             "overall": overall,
             "by_team": by_team,
             "by_zone": by_zone,
             "hexes": hex_bins(connection, where, params),
-            "headline": _pk_headline(overall, by_zone, strength, seasons, team),
+            "headline": _pk_headline(overall, by_zone, strength, seasons, team, start_date, end_date),
         }
         return with_highlights(connection, payload, where, params, "pk")
     finally:
@@ -1528,8 +1805,10 @@ def _matchup_headline(
     zones: list[dict],
     strength: str,
     seasons: list[int],
+    start_date: str | None = None,
+    end_date: str | None = None,
 ) -> str:
-    span = _season_span(seasons)
+    span = _season_span(seasons, start_date, end_date)
     strength_name = STRENGTH_LABELS.get(strength, strength)
     pp_name = team_name(team_a)
     pk_name = team_name(team_b)
@@ -1549,7 +1828,14 @@ def _matchup_headline(
     )
 
 
-def matchup(seasons: list[int], strength: str, team_a: str, team_b: str) -> dict:
+def matchup(
+    seasons: list[int],
+    strength: str,
+    team_a: str,
+    team_b: str,
+    start_date: str | None = None,
+    end_date: str | None = None,
+) -> dict:
     """Compare one PP's shot origins to one PK's allowed origins."""
     if strength not in STRENGTH_LABELS:
         raise ValueError(f"Unknown strength: {strength}")
@@ -1558,8 +1844,8 @@ def matchup(seasons: list[int], strength: str, team_a: str, team_b: str) -> dict
     connection = connect()
     try:
         _require_opponent_code(connection)
-        pp_where, pp_params = _filters(seasons, strength, team_a)
-        pk_where, pk_params = _pk_filters(seasons, strength, team_b)
+        pp_where, pp_params = _filters(seasons, strength, team_a, start_date, end_date)
+        pk_where, pk_params = _pk_filters(seasons, strength, team_b, start_date, end_date)
         pp_overall = _overall(connection, pp_where, pp_params, team_a, team_name(team_a))
         pk_overall = _overall(connection, pk_where, pk_params, team_b, team_name(team_b))
         pp_zones = _shares_for_zones(_zone_rows(connection, pp_where, pp_params), pp_overall["attempts"])
@@ -1597,7 +1883,9 @@ def matchup(seasons: list[int], strength: str, team_a: str, team_b: str) -> dict
             "pp_overall": pp_overall,
             "pk_overall": pk_overall,
             "by_zone": combined,
-            "headline": _matchup_headline(team_a, team_b, combined, strength, seasons),
+            "headline": _matchup_headline(
+                team_a, team_b, combined, strength, seasons, start_date, end_date
+            ),
         }
         meet_where = f"{pp_where} AND opponent_code = ?"
         meet_params = list(pp_params) + [team_b]

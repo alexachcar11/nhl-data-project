@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
-import { getJson, seasonQuery } from "./api.js";
+import { dateBounds, dateQuery, getJson, seasonQuery } from "./api.js";
 import { CompareView } from "./components/CompareView.jsx";
-import { FilterGroup, MetricChoices, SeasonChoices, StrengthChoices, TeamSelect } from "./components/Filters.jsx";
+import { DateRangeChoices, FilterGroup, MetricChoices, SeasonChoices, StrengthChoices, TeamSelect } from "./components/Filters.jsx";
 import { IdentityView } from "./components/IdentityView.jsx";
 import { LeagueView } from "./components/LeagueView.jsx";
 import { HandednessView } from "./components/HandednessView.jsx";
@@ -36,6 +36,8 @@ export default function App() {
   const [bootError, setBootError] = useState("");
 
   const [seasons, setSeasons] = useState([]);
+  const [startDate, setStartDate] = useState("");
+  const [endDate, setEndDate] = useState("");
   const [strength, setStrength] = useState("5v4");
   const [team, setTeam] = useState("all");
   const [metric, setMetric] = useState("sh");
@@ -54,6 +56,8 @@ export default function App() {
   const [status, setStatus] = useState("Loading shot data…");
 
   const [compareSeasons, setCompareSeasons] = useState([]);
+  const [compareStartDate, setCompareStartDate] = useState("");
+  const [compareEndDate, setCompareEndDate] = useState("");
   const [compareStrength, setCompareStrength] = useState("5v4");
   const [teamA, setTeamA] = useState("");
   const [teamB, setTeamB] = useState("");
@@ -62,8 +66,12 @@ export default function App() {
   const [compareStatus, setCompareStatus] = useState("");
 
   const [overlapSeasons, setOverlapSeasons] = useState([]);
+  const [overlapStartDate, setOverlapStartDate] = useState("");
+  const [overlapEndDate, setOverlapEndDate] = useState("");
   const [overlapStrength, setOverlapStrength] = useState("5v4");
   const [pkSeasons, setPkSeasons] = useState([]);
+  const [pkStartDate, setPkStartDate] = useState("");
+  const [pkEndDate, setPkEndDate] = useState("");
   const [pkStrength, setPkStrength] = useState("5v4");
   const [pkTeam, setPkTeam] = useState("all");
   const [pkMetric, setPkMetric] = useState("sh");
@@ -108,7 +116,7 @@ export default function App() {
     }
     let cancelled = false;
     setStatus("Updating…");
-    const query = `seasons=${seasonQuery(seasons)}&strength=${strength}&team=${encodeURIComponent(team)}`;
+    const query = `seasons=${seasonQuery(seasons)}&strength=${strength}&team=${encodeURIComponent(team)}${dateQuery(startDate, endDate)}`;
     Promise.all([
       getJson(`/api/summary?${query}`),
       getJson(`/api/players?${query}`),
@@ -136,7 +144,7 @@ export default function App() {
       setHandedness(null);
     });
     return () => { cancelled = true; };
-  }, [meta, seasons, strength, team, regressMode]);
+  }, [meta, seasons, strength, team, regressMode, startDate, endDate]);
 
   useEffect(() => {
     if (!meta) return;
@@ -157,7 +165,7 @@ export default function App() {
     }
     let cancelled = false;
     setCompareStatus("Updating the full rink…");
-    const url = `/api/compare?seasons=${seasonQuery(compareSeasons)}&strength=${compareStrength}&team_a=${encodeURIComponent(teamA)}&team_b=${encodeURIComponent(teamB)}`;
+    const url = `/api/compare?seasons=${seasonQuery(compareSeasons)}&strength=${compareStrength}&team_a=${encodeURIComponent(teamA)}&team_b=${encodeURIComponent(teamB)}${dateQuery(compareStartDate, compareEndDate)}`;
     getJson(url).then((data) => {
       if (cancelled) return;
       setCompare(data);
@@ -169,7 +177,7 @@ export default function App() {
       }
     });
     return () => { cancelled = true; };
-  }, [meta, compareSeasons, compareStrength, teamA, teamB]);
+  }, [meta, compareSeasons, compareStrength, teamA, teamB, compareStartDate, compareEndDate]);
 
 
   useEffect(() => {
@@ -181,7 +189,7 @@ export default function App() {
     }
     let cancelled = false;
     setPkStatus("Updating…");
-    const query = `seasons=${seasonQuery(pkSeasons)}&strength=${pkStrength}&team=${encodeURIComponent(pkTeam)}`;
+    const query = `seasons=${seasonQuery(pkSeasons)}&strength=${pkStrength}&team=${encodeURIComponent(pkTeam)}${dateQuery(pkStartDate, pkEndDate)}`;
     getJson(`/api/pk?${query}`).then((data) => {
       if (cancelled) return;
       setPkPayload(data);
@@ -193,7 +201,7 @@ export default function App() {
       }
     });
     return () => { cancelled = true; };
-  }, [meta, pkSeasons, pkStrength, pkTeam]);
+  }, [meta, pkSeasons, pkStrength, pkTeam, pkStartDate, pkEndDate]);
 
   useEffect(() => {
     if (!meta) return;
@@ -209,7 +217,7 @@ export default function App() {
     }
     let cancelled = false;
     setMatchupStatus("Updating the matchup…");
-    const url = `/api/matchup?seasons=${seasonQuery(overlapSeasons)}&strength=${overlapStrength}&team_a=${encodeURIComponent(matchupPp)}&team_b=${encodeURIComponent(matchupPk)}`;
+    const url = `/api/matchup?seasons=${seasonQuery(overlapSeasons)}&strength=${overlapStrength}&team_a=${encodeURIComponent(matchupPp)}&team_b=${encodeURIComponent(matchupPk)}${dateQuery(overlapStartDate, overlapEndDate)}`;
     getJson(url).then((data) => {
       if (cancelled) return;
       setMatchup(data);
@@ -221,9 +229,13 @@ export default function App() {
       }
     });
     return () => { cancelled = true; };
-  }, [meta, overlapSeasons, overlapStrength, matchupPp, matchupPk]);
+  }, [meta, overlapSeasons, overlapStrength, matchupPp, matchupPk, overlapStartDate, overlapEndDate]);
 
   const present = useMemo(() => new Set((meta?.strengths || []).map((row) => row.id)), [meta]);
+  const ppDateBounds = useMemo(() => dateBounds(meta, seasons), [meta, seasons]);
+  const compareDateBounds = useMemo(() => dateBounds(meta, compareSeasons), [meta, compareSeasons]);
+  const pkDateBounds = useMemo(() => dateBounds(meta, pkSeasons), [meta, pkSeasons]);
+  const overlapDateBounds = useMemo(() => dateBounds(meta, overlapSeasons), [meta, overlapSeasons]);
   const leagueTeams = useMemo(() => {
     if (!payload) return [];
     return payload.by_team
@@ -301,6 +313,18 @@ export default function App() {
               name="season"
               onToggle={(id) => toggleSeason(id, seasons, setSeasons)}
             />
+            <DateRangeChoices
+              start={startDate}
+              end={endDate}
+              min={ppDateBounds.min}
+              max={ppDateBounds.max}
+              onStart={setStartDate}
+              onEnd={setEndDate}
+              onClear={() => {
+                setStartDate("");
+                setEndDate("");
+              }}
+            />
             <FilterGroup>
               <StrengthChoices present={present} name="strength" value={strength} onChange={setStrength} />
               <TeamSelect id="team" label="Team" value={team} teams={leagueTeams} allLabel="All teams" onChange={setTeam} />
@@ -373,6 +397,16 @@ export default function App() {
           status={pkStatus}
           payload={pkPayload}
           onToggleSeason={(id) => toggleSeason(id, pkSeasons, setPkSeasons)}
+          startDate={pkStartDate}
+          endDate={pkEndDate}
+          dateMin={pkDateBounds.min}
+          dateMax={pkDateBounds.max}
+          onStartDate={setPkStartDate}
+          onEndDate={setPkEndDate}
+          onClearDates={() => {
+            setPkStartDate("");
+            setPkEndDate("");
+          }}
           onStrength={setPkStrength}
           onTeam={setPkTeam}
           onMetric={setPkMetric}
@@ -392,6 +426,16 @@ export default function App() {
           matchup={matchup}
           matchupStatus={matchupStatus}
           onToggleSeason={(id) => toggleSeason(id, overlapSeasons, setOverlapSeasons)}
+          startDate={overlapStartDate}
+          endDate={overlapEndDate}
+          dateMin={overlapDateBounds.min}
+          dateMax={overlapDateBounds.max}
+          onStartDate={setOverlapStartDate}
+          onEndDate={setOverlapEndDate}
+          onClearDates={() => {
+            setOverlapStartDate("");
+            setOverlapEndDate("");
+          }}
           onStrength={setOverlapStrength}
           onMatchupPp={setMatchupPp}
           onMatchupPk={setMatchupPk}
@@ -410,6 +454,16 @@ export default function App() {
           status={compareStatus || (compare ? "" : compareNote)}
           compare={compare}
           onToggleSeason={(id) => toggleSeason(id, compareSeasons, setCompareSeasons)}
+          startDate={compareStartDate}
+          endDate={compareEndDate}
+          dateMin={compareDateBounds.min}
+          dateMax={compareDateBounds.max}
+          onStartDate={setCompareStartDate}
+          onEndDate={setCompareEndDate}
+          onClearDates={() => {
+            setCompareStartDate("");
+            setCompareEndDate("");
+          }}
           onStrength={setCompareStrength}
           onTeamA={setTeamA}
           onTeamB={setTeamB}

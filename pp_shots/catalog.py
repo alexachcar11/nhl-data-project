@@ -10,6 +10,7 @@ from urllib.request import Request, urlopen
 USER_AGENT = "pp-shot-study/1.0 (non-commercial)"
 NHL_SEASONS = "https://api-web.nhle.com/v1/season"
 NHL_STANDINGS = "https://api-web.nhle.com/v1/standings/now"
+NHL_SCHEDULE = "https://api-web.nhle.com/v1/schedule/{day}"
 LIVE_SHOTS = "https://moneypuck.com/moneypuck/playerData/shots/shots_{season}.zip"
 HISTORICAL_SHOTS = "https://peter-tanner.com/moneypuck/downloads/shots_{season}.zip"
 SEASON_COUNT = 4
@@ -86,6 +87,54 @@ def current_season_start() -> int:
 def default_seasons(count: int = SEASON_COUNT) -> tuple[int, ...]:
     latest = current_season_start()
     return tuple(range(latest - count + 1, latest + 1))
+
+
+def puck_game_id(nhl_id: int) -> tuple[int, int]:
+    """Split a 10-digit NHL game id into MoneyPuck (season, game_id)."""
+    return nhl_id // 1_000_000, nhl_id % 1_000_000
+
+
+def schedule_game_dates(season: int) -> dict[int, str]:
+    """Map MoneyPuck regular-season game_id values to ISO game dates."""
+    dates: dict[int, str] = {}
+    day = date(season, 9, 1).isoformat()
+    season_end = date(season + 1, 7, 15)
+    seen: set[str] = set()
+    while day not in seen:
+        seen.add(day)
+        try:
+            payload = fetch_json(NHL_SCHEDULE.format(day=day))
+        except (HTTPError, URLError, TimeoutError, ValueError, TypeError, json.JSONDecodeError) as error:
+            print(f"NHL schedule unavailable for {day} ({error})")
+            break
+        for week in payload.get("gameWeek") or []:
+            game_date = week.get("date")
+            for game in week.get("games") or []:
+                try:
+                    game_type = int(game.get("gameType") or 0)
+                except (TypeError, ValueError):
+                    continue
+                if game_type != 2:
+                    continue
+                nhl_id = game.get("id")
+                if not nhl_id:
+                    continue
+                game_season, puck_id = puck_game_id(int(nhl_id))
+                if game_season != season:
+                    continue
+                stamp = (game.get("gameDate") or game_date or "")[:10]
+                if stamp:
+                    dates[puck_id] = stamp
+        nxt = payload.get("nextStartDate")
+        if not nxt:
+            break
+        try:
+            if date.fromisoformat(nxt) > season_end:
+                break
+        except ValueError:
+            break
+        day = nxt
+    return dates
 
 
 def shot_urls(season: int) -> list[str]:

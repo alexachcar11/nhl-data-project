@@ -73,6 +73,41 @@ export function TeamSelect({ id, label, value, teams, allLabel, emptyLabel, onCh
   );
 }
 
+export function DateRangeChoices({ start, end, min, max, onStart, onEnd, onClear }) {
+  return (
+    <fieldset className="date-range">
+      <legend>Games</legend>
+      <div className="date-range-inputs">
+        <label>
+          <span className="date-range-caption">From</span>
+          <input
+            type="date"
+            value={start}
+            min={min || undefined}
+            max={end || max || undefined}
+            onChange={(event) => onStart(event.target.value)}
+          />
+        </label>
+        <label>
+          <span className="date-range-caption">To</span>
+          <input
+            type="date"
+            value={end}
+            min={start || min || undefined}
+            max={max || undefined}
+            onChange={(event) => onEnd(event.target.value)}
+          />
+        </label>
+        {start || end ? (
+          <button type="button" className="linkish date-range-clear" onClick={onClear}>
+            Clear
+          </button>
+        ) : null}
+      </div>
+    </fieldset>
+  );
+}
+
 export function MetricChoices({ name, value, onChange }) {
   return (
     <fieldset>
