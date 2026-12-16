@@ -1,6 +1,6 @@
 import { formatInt, formatPct, formatSigned, toggleSort } from "../format.js";
 import { freshClass, Highlights } from "./Highlights.jsx";
-import { FilterGroup, MetricChoices, SeasonChoices, StrengthChoices, TeamSelect } from "./Filters.jsx";
+import { DateRangeChoices, FilterGroup, MetricChoices, SeasonChoices, StrengthChoices, TeamSelect } from "./Filters.jsx";
 import { OffensiveRink } from "./OffensiveRink.jsx";
 import { STAT_COLUMNS, StatTable } from "./StatTable.jsx";
 
@@ -25,6 +25,13 @@ export function PkView({
   status,
   payload,
   onToggleSeason,
+  startDate,
+  endDate,
+  dateMin,
+  dateMax,
+  onStartDate,
+  onEndDate,
+  onClearDates,
   onStrength,
   onTeam,
   onMetric,
@@ -35,6 +42,15 @@ export function PkView({
     <>
       <section className="filters" aria-label="Penalty kill filters">
         <SeasonChoices seasons={metaSeasons} selected={seasons} name="pk-season" onToggle={onToggleSeason} />
+        <DateRangeChoices
+          start={startDate}
+          end={endDate}
+          min={dateMin}
+          max={dateMax}
+          onStart={onStartDate}
+          onEnd={onEndDate}
+          onClear={onClearDates}
+        />
         <FilterGroup>
           <StrengthChoices present={present} name="pk-strength" value={strength} onChange={onStrength} />
           <TeamSelect id="pk-team" label="Penalty kill" value={team} teams={teams} allLabel="All penalty kills" onChange={onTeam} />

@@ -56,7 +56,7 @@ def reupsert_sample(connection: sqlite3.Connection, seen_at: str) -> int:
     """Write existing rows back through INSERT ... ON CONFLICT. Count must not grow."""
     rows = connection.execute(
         """
-        SELECT season, game_id, team_code, opponent_code, shooter_id, shooter_name, shooter_hand,
+        SELECT season, game_id, game_date, team_code, opponent_code, shooter_id, shooter_name, shooter_hand,
                shooter_position, goal, shot_type, x, y, xg, is_power_play, strength, zone,
                shooting_skaters, defending_skaters, shot_rebound, shot_rush, time_since_last_event,
                last_event_category, last_event_shot, period, period_time, time_remaining,
@@ -92,6 +92,7 @@ def insert_fake_game(connection: sqlite3.Connection, seen_at: str) -> None:
             (
                 season,
                 game_id,
+                f"{season}-10-15" if season else "2024-10-15",
                 "BOS",
                 "TOR",
                 8470000,

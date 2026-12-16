@@ -45,6 +45,12 @@ HOST = "127.0.0.1"
 PORT = 8765
 
 
+def _query_dates(query: dict[str, list[str]]) -> tuple[str | None, str | None]:
+    start = (query.get("start_date", [""])[0] or "").strip() or None
+    end = (query.get("end_date", [""])[0] or "").strip() or None
+    return start, end
+
+
 class AppHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
@@ -131,7 +137,8 @@ class AppHandler(BaseHTTPRequestHandler):
             team = "all"
         try:
             seasons = [int(part) for part in raw_seasons.split(",") if part]
-            payload = summary(seasons, strength, team)
+            start_date, end_date = _query_dates(query)
+            payload = summary(seasons, strength, team, start_date, end_date)
         except FileNotFoundError as error:
             self._json({"error": str(error)}, status=503)
             return
@@ -147,7 +154,8 @@ class AppHandler(BaseHTTPRequestHandler):
         team_b = query.get("team_b", [""])[0].strip().upper()
         try:
             seasons = [int(part) for part in raw_seasons.split(",") if part]
-            payload = compare(seasons, strength, team_a, team_b)
+            start_date, end_date = _query_dates(query)
+            payload = compare(seasons, strength, team_a, team_b, start_date, end_date)
         except FileNotFoundError as error:
             self._json({"error": str(error)}, status=503)
             return
@@ -164,7 +172,8 @@ class AppHandler(BaseHTTPRequestHandler):
             team = "all"
         try:
             seasons = [int(part) for part in raw_seasons.split(",") if part]
-            payload = sequence(seasons, strength, team)
+            start_date, end_date = _query_dates(query)
+            payload = sequence(seasons, strength, team, start_date, end_date)
         except FileNotFoundError as error:
             self._json({"error": str(error)}, status=503)
             return
@@ -181,7 +190,8 @@ class AppHandler(BaseHTTPRequestHandler):
             team = "all"
         try:
             seasons = [int(part) for part in raw_seasons.split(",") if part]
-            payload = players(seasons, strength, team)
+            start_date, end_date = _query_dates(query)
+            payload = players(seasons, strength, team, start_date, end_date)
         except FileNotFoundError as error:
             self._json({"error": str(error)}, status=503)
             return
@@ -198,7 +208,8 @@ class AppHandler(BaseHTTPRequestHandler):
             team = "all"
         try:
             seasons = [int(part) for part in raw_seasons.split(",") if part]
-            payload = handedness(seasons, strength, team)
+            start_date, end_date = _query_dates(query)
+            payload = handedness(seasons, strength, team, start_date, end_date)
         except FileNotFoundError as error:
             self._json({"error": str(error)}, status=503)
             return
@@ -215,7 +226,8 @@ class AppHandler(BaseHTTPRequestHandler):
             team = "all"
         try:
             seasons = [int(part) for part in raw_seasons.split(",") if part]
-            payload = identity(seasons, strength, team)
+            start_date, end_date = _query_dates(query)
+            payload = identity(seasons, strength, team, start_date, end_date)
         except FileNotFoundError as error:
             self._json({"error": str(error)}, status=503)
             return
@@ -233,7 +245,8 @@ class AppHandler(BaseHTTPRequestHandler):
         mode = query.get("mode", ["hottest"])[0].strip().lower() or "hottest"
         try:
             seasons = [int(part) for part in raw_seasons.split(",") if part]
-            payload = regress(seasons, strength, team, mode)
+            start_date, end_date = _query_dates(query)
+            payload = regress(seasons, strength, team, mode, start_date, end_date)
         except FileNotFoundError as error:
             self._json({"error": str(error)}, status=503)
             return
@@ -251,7 +264,8 @@ class AppHandler(BaseHTTPRequestHandler):
             team = "all"
         try:
             seasons = [int(part) for part in raw_seasons.split(",") if part]
-            payload = pk(seasons, strength, team)
+            start_date, end_date = _query_dates(query)
+            payload = pk(seasons, strength, team, start_date, end_date)
         except FileNotFoundError as error:
             self._json({"error": str(error)}, status=503)
             return
@@ -267,7 +281,8 @@ class AppHandler(BaseHTTPRequestHandler):
         team_b = query.get("team_b", [""])[0].strip().upper()
         try:
             seasons = [int(part) for part in raw_seasons.split(",") if part]
-            payload = matchup(seasons, strength, team_a, team_b)
+            start_date, end_date = _query_dates(query)
+            payload = matchup(seasons, strength, team_a, team_b, start_date, end_date)
         except FileNotFoundError as error:
             self._json({"error": str(error)}, status=503)
             return

@@ -1,4 +1,4 @@
-import { FilterGroup, SeasonChoices, StrengthChoices, TeamSelect } from "./Filters.jsx";
+import { DateRangeChoices, FilterGroup, SeasonChoices, StrengthChoices, TeamSelect } from "./Filters.jsx";
 import { freshClass, Highlights } from "./Highlights.jsx";
 import { StatTable } from "./StatTable.jsx";
 
@@ -20,6 +20,13 @@ export function MatchupView({
   matchup,
   matchupStatus,
   onToggleSeason,
+  startDate,
+  endDate,
+  dateMin,
+  dateMax,
+  onStartDate,
+  onEndDate,
+  onClearDates,
   onStrength,
   onMatchupPp,
   onMatchupPk,
@@ -28,6 +35,15 @@ export function MatchupView({
     <>
       <section className="filters" aria-label="Matchup filters">
         <SeasonChoices seasons={metaSeasons} selected={seasons} name="overlap-season" onToggle={onToggleSeason} />
+        <DateRangeChoices
+          start={startDate}
+          end={endDate}
+          min={dateMin}
+          max={dateMax}
+          onStart={onStartDate}
+          onEnd={onEndDate}
+          onClear={onClearDates}
+        />
         <FilterGroup>
           <StrengthChoices present={present} name="overlap-strength" value={strength} onChange={onStrength} />
           <TeamSelect

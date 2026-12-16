@@ -29,11 +29,11 @@ python -m pp_shots.server
 
 Then use http://127.0.0.1:8765.
 
-The page opens on the latest season and 5-on-4. Strength can be 5-on-4, 5-on-3, 4-on-3, or all power plays. Seasons and teams can be changed in the filter bar.
+The page opens on the latest season and 5-on-4. Strength can be 5-on-4, 5-on-3, 4-on-3, or all power plays. Seasons, teams, and a start/end game date within those seasons can be changed in the filter bar.
 
 ## Stats
 
-Faded rows are below the sample cutoff for that table. Team, shot-type, and zone rows fade below 50 unblocked shots. Player rows fade below 20. Handedness player rows fade below 15. A prior-season comparison needs 30 shots in the earlier seasons.
+Faded rows are below the sample cutoff for that table. Those cutoffs are 50 unblocked shots for team, shot-type, and zone rows, 20 for player rows, and 15 for handedness player rows in a full league-sized sample (~20,000 shots). They scale down with the current view the same way rink hexes do, never below 3. A prior-season comparison still needs 30 shots in the earlier seasons.
 
 | Stat | Meaning |
 | --- | --- |
