@@ -1,4 +1,5 @@
 import { formatInt, formatPct, formatPctPoints, formatSigned, toggleSort } from "../format.js";
+import { freshClass, Highlights } from "./Highlights.jsx";
 import { StatTable } from "./StatTable.jsx";
 
 const TEAM_COLUMNS = [
@@ -28,6 +29,7 @@ export function IdentityView({ payload, team, teamSort, onTeamSort, onPickTeam }
             Click a team to filter. Faded rows have fewer than {payload.min_attempts} shots.
           </p>
         </div>
+        <Highlights items={payload.highlights} />
         <div className="identity-cards">
           {leagueZones.slice(0, 3).map((row) => (
             <article key={row.key} className="identity-card">
@@ -49,7 +51,7 @@ export function IdentityView({ payload, team, teamSort, onTeamSort, onPickTeam }
           rows={payload.by_team}
           sort={teamSort}
           onSort={(key) => onTeamSort(toggleSort(teamSort, key, ["label", "primary_zone_label", "primary_type_label"]))}
-          rowClassName={(row) => [!row.qualified ? "thin" : "", row.key === team ? "picked" : ""].filter(Boolean).join(" ")}
+          rowClassName={(row) => freshClass(row, payload.highlight_keys, [!row.qualified ? "thin" : "", row.key === team ? "picked" : ""].filter(Boolean).join(" "))}
           renderCell={(row, column) => renderIdentityCell(row, column, () => onPickTeam(row.key))}
         />
       </section>

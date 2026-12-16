@@ -1,4 +1,5 @@
 import { formatInt, formatPct, formatPctPoints, formatSigned, toggleSort } from "../format.js";
+import { freshClass, Highlights } from "./Highlights.jsx";
 import { StatTable } from "./StatTable.jsx";
 
 const PLAYER_COLUMNS = [
@@ -22,6 +23,7 @@ export function PlayersView({ payload, sort, onSort }) {
   return (
     <>
       <p className="headline">{payload.headline}</p>
+      <Highlights items={payload.highlights} />
       <section className="player-panel">
         <div className="panel-head">
           <h2>Shooters</h2>
@@ -32,7 +34,7 @@ export function PlayersView({ payload, sort, onSort }) {
           rows={payload.by_player}
           sort={sort}
           onSort={(key) => onSort(toggleSort(sort, key, ["label", "team_label"]))}
-          rowClassName={(row) => (row.qualified ? "" : "thin")}
+          rowClassName={(row) => freshClass(row, payload.highlight_keys, row.qualified ? "" : "thin")}
           renderCell={(row, column) => {
             if (column.key === "sh_pct_delta") {
               return <Delta value={row.sh_pct_delta} text={formatPctPoints(row.sh_pct_delta)} />;

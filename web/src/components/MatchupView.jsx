@@ -1,4 +1,5 @@
 import { FilterGroup, SeasonChoices, StrengthChoices, TeamSelect } from "./Filters.jsx";
+import { freshClass, Highlights } from "./Highlights.jsx";
 import { StatTable } from "./StatTable.jsx";
 
 const MATCHUP_COLUMNS = [
@@ -49,6 +50,7 @@ export function MatchupView({
       </section>
       {matchupStatus ? <p className="status" role="status">{matchupStatus}</p> : null}
       {matchup ? <p className="headline">{matchup.headline}</p> : null}
+      {matchup ? <Highlights items={matchup.highlights} /> : null}
       {matchup ? (
         <section className="tables pk-extra">
           <div className="panel-head">
@@ -61,7 +63,7 @@ export function MatchupView({
           <StatTable
             columns={MATCHUP_COLUMNS}
             rows={matchup.by_zone}
-            rowClassName={(row) => (row.highlight ? "picked" : "")}
+            rowClassName={(row) => freshClass(row, matchup.highlight_keys, row.highlight ? "picked" : "")}
           />
         </section>
       ) : null}

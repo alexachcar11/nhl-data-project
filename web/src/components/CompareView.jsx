@@ -1,5 +1,6 @@
 import { FilterGroup, MetricChoices, SeasonChoices, StrengthChoices, TeamSelect } from "./Filters.jsx";
 import { FullRink } from "./FullRink.jsx";
+import { Highlights } from "./Highlights.jsx";
 
 export function CompareView({
   metaSeasons,
@@ -30,6 +31,7 @@ export function CompareView({
         <MetricChoices name="compare-metric" value={metric} onChange={onMetric} />
       </section>
       {status ? <p className="status" role="status">{status}</p> : null}
+      {compare ? <Highlights items={compare.highlights} /> : null}
       {compare ? <FullRink payload={compare} metric={metric} /> : null}
     </>
   );

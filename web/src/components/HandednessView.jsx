@@ -1,4 +1,5 @@
 import { formatInt, formatPct, formatSigned, toggleSort } from "../format.js";
+import { freshClass, Highlights } from "./Highlights.jsx";
 import { fx, fy, OZONE_PATH } from "../rink.js";
 import { STAT_COLUMNS, StatTable } from "./StatTable.jsx";
 
@@ -28,6 +29,8 @@ const PLAYER_COLUMNS = [
 export function HandednessView({ payload, sort, onSort }) {
   const qualifiedPlayers = payload.by_player.filter((row) => row.qualified);
   return (
+    <>
+    <Highlights items={payload.highlights} />
     <main className="layout hand-layout">
       <section className="tables hand-read">
         <div className="panel-head">
@@ -39,7 +42,7 @@ export function HandednessView({ payload, sort, onSort }) {
         <StatTable
           columns={[{ ...STAT_COLUMNS[0], label: "Hand" }, ...STAT_COLUMNS.slice(1)]}
           rows={payload.by_hand}
-          rowClassName={(row) => (!row.qualified || !row.key ? "thin" : "")}
+          rowClassName={(row) => freshClass(row, payload.highlight_keys, !row.qualified || !row.key ? "thin" : "")}
         />
       </section>
       <div className="hand-top">
@@ -86,7 +89,7 @@ export function HandednessView({ payload, sort, onSort }) {
           rows={qualifiedPlayers.length ? qualifiedPlayers : payload.by_player}
           sort={sort}
           onSort={(key) => onSort(toggleSort(sort, key, ["label", "team_label", "hand_label", "dominant_flank_label", "geometry"]))}
-          rowClassName={(row) => (row.qualified ? "" : "thin")}
+          rowClassName={(row) => freshClass(row, payload.highlight_keys, row.qualified ? "" : "thin")}
           renderCell={(row, column) => {
             if (column.format === "int") return formatInt(row[column.key]);
             if (column.format === "pct") return formatPct(row[column.key]);
@@ -96,6 +99,7 @@ export function HandednessView({ payload, sort, onSort }) {
         />
       </section>
     </main>
+    </>
   );
 }
 

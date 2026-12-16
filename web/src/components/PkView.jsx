@@ -1,4 +1,5 @@
 import { formatInt, formatPct, formatSigned, toggleSort } from "../format.js";
+import { freshClass, Highlights } from "./Highlights.jsx";
 import { FilterGroup, MetricChoices, SeasonChoices, StrengthChoices, TeamSelect } from "./Filters.jsx";
 import { OffensiveRink } from "./OffensiveRink.jsx";
 import { STAT_COLUMNS, StatTable } from "./StatTable.jsx";
@@ -42,6 +43,7 @@ export function PkView({
       </section>
       {status ? <p className="status" role="status">{status}</p> : null}
       {payload ? <p className="headline">{payload.headline}</p> : null}
+      {payload ? <Highlights items={payload.highlights} /> : null}
       {payload ? (
         <main className="layout rink-layout">
           <OffensiveRink payload={payload} metric={metric} title="Where shots are allowed" />
@@ -58,7 +60,7 @@ export function PkView({
               rows={payload.by_team}
               sort={sort}
               onSort={(key) => onSort(toggleSort(sort, key, ["label"]))}
-              rowClassName={(row) => [!row.qualified ? "thin" : "", row.key === team ? "picked" : ""].filter(Boolean).join(" ")}
+              rowClassName={(row) => freshClass(row, payload.highlight_keys, [!row.qualified ? "thin" : "", row.key === team ? "picked" : ""].filter(Boolean).join(" "))}
               renderCell={(row, column) => {
                 if (column.key === "label") {
                   return (

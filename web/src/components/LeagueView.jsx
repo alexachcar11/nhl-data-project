@@ -1,4 +1,5 @@
 import { formatInt, formatPct, formatSigned, toggleSort } from "../format.js";
+import { freshClass, Highlights } from "./Highlights.jsx";
 import { OffensiveRink } from "./OffensiveRink.jsx";
 import { StatTable } from "./StatTable.jsx";
 
@@ -13,6 +14,8 @@ const TEAM_COLUMNS = [
 
 export function LeagueView({ payload, metric, team, sort, onSort, onPickTeam }) {
   return (
+    <>
+    <Highlights items={payload.highlights} />
     <main className="layout rink-layout">
       <OffensiveRink payload={payload} metric={metric} />
       <section className="team-panel">
@@ -25,7 +28,7 @@ export function LeagueView({ payload, metric, team, sort, onSort, onPickTeam }) 
           rows={payload.by_team}
           sort={sort}
           onSort={(key) => onSort(toggleSort(sort, key, ["label"]))}
-          rowClassName={(row) => [!row.qualified ? "thin" : "", row.key === team ? "picked" : ""].filter(Boolean).join(" ")}
+          rowClassName={(row) => freshClass(row, payload.highlight_keys, [!row.qualified ? "thin" : "", row.key === team ? "picked" : ""].filter(Boolean).join(" "))}
           renderCell={(row, column) => {
             if (column.key === "label") {
               return (
@@ -42,5 +45,6 @@ export function LeagueView({ payload, metric, team, sort, onSort, onPickTeam }) 
         />
       </section>
     </main>
+    </>
   );
 }
