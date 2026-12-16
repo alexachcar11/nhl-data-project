@@ -7,6 +7,7 @@ import sqlite3
 from pathlib import Path
 
 from pp_shots.catalog import team_names
+from pp_shots.highlights import with_highlights
 from pp_shots.zones import ZONE_LABELS, ZONE_ORDER, pretty_shot_type
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -381,11 +382,15 @@ def compare(seasons: list[int], strength: str, team_a: str, team_b: str) -> dict
                     "hexes": hex_bins(connection, where, params),
                 }
             )
-        return {
+        where, params = _filters(seasons, strength)
+        where = f"{where} AND team_code IN (?, ?)"
+        params.extend([team_a, team_b])
+        payload = {
             "min_hex": MIN_HEX,
             "strength_label": STRENGTH_LABELS[strength],
             "teams": sides,
         }
+        return with_highlights(connection, payload, where, params, "compare")
     finally:
         connection.close()
 
@@ -480,7 +485,7 @@ def summary(seasons: list[int], strength: str, team: str = "all") -> dict:
             rate["zone"] = row["zone"]
             rate["zone_label"] = ZONE_LABELS.get(row["zone"], row["zone"])
             by_type_zone.append(rate)
-        return {
+        payload = {
             "seasons": seasons,
             "strength": strength,
             "strength_label": STRENGTH_LABELS[strength],
@@ -496,6 +501,11 @@ def summary(seasons: list[int], strength: str, team: str = "all") -> dict:
             "hexes": hex_bins(connection, where, params),
             "headline": _headline(by_type, by_type_zone, overall, strength, seasons, team),
         }
+        with_highlights(connection, payload, where, params, "league")
+        types_only = with_highlights(connection, {}, where, params, "types")
+        payload["type_highlights"] = types_only.get("highlights") or []
+        payload["type_highlight_keys"] = types_only.get("highlight_keys") or []
+        return payload
     finally:
         connection.close()
 
@@ -620,7 +630,7 @@ def sequence(seasons: list[int], strength: str, team: str = "all") -> dict:
                         share_of=total,
                     )
                 )
-        return {
+        payload = {
             "seasons": seasons,
             "strength": strength,
             "strength_label": STRENGTH_LABELS[strength],
@@ -633,6 +643,7 @@ def sequence(seasons: list[int], strength: str, team: str = "all") -> dict:
             "by_timing": by_timing,
             "headline": _sequence_headline(by_sequence, overall, strength, seasons, team),
         }
+        return with_highlights(connection, payload, where, params, "sequence")
     finally:
         connection.close()
 
@@ -880,7 +891,7 @@ def identity(seasons: list[int], strength: str, team: str = "all") -> dict:
             else:
                 headline = _identity_sentence("The league", strength, zone_row, type_row, league_overall)
 
-        return {
+        payload = {
             "seasons": seasons,
             "strength": strength,
             "strength_label": STRENGTH_LABELS[strength],
@@ -894,6 +905,8 @@ def identity(seasons: list[int], strength: str, team: str = "all") -> dict:
             "by_team": by_team,
             "headline": headline,
         }
+        id_where, id_params = _filters(seasons, strength, team) if team and team != "all" else (league_where, league_params)
+        return with_highlights(connection, payload, id_where, id_params, "identity")
     finally:
         connection.close()
 
@@ -945,7 +958,7 @@ def players(seasons: list[int], strength: str, team: str = "all") -> dict:
                 -(row["attempts"]),
             )
         )
-        return {
+        payload = {
             "season": current_season,
             "season_label": season_label(current_season),
             "prior_seasons": prior_seasons,
@@ -958,6 +971,7 @@ def players(seasons: list[int], strength: str, team: str = "all") -> dict:
             "by_player": current_rows,
             "headline": _player_headline(current_rows, strength, current_season, team),
         }
+        return with_highlights(connection, payload, current_where, current_params, "players")
     finally:
         connection.close()
 
@@ -1159,7 +1173,7 @@ def regress(seasons: list[int], strength: str, team: str = "all", mode: str = "h
                 -row["attempts"],
             )
         )
-        return {
+        payload = {
             "season": current_season,
             "season_label": season_label(current_season),
             "prior_seasons": prior_seasons,
@@ -1174,6 +1188,7 @@ def regress(seasons: list[int], strength: str, team: str = "all", mode: str = "h
             "by_player": current_rows,
             "headline": _regress_headline(current_rows, strength, current_season, team, mode),
         }
+        return with_highlights(connection, payload, current_where, current_params, "regress")
     finally:
         connection.close()
 
@@ -1307,7 +1322,7 @@ def handedness(seasons: list[int], strength: str, team: str = "all") -> dict:
         )
 
         players = _handedness_players(connection, where, params)
-        return {
+        payload = {
             "seasons": seasons,
             "strength": strength,
             "strength_label": STRENGTH_LABELS[strength],
@@ -1328,6 +1343,7 @@ def handedness(seasons: list[int], strength: str, team: str = "all") -> dict:
                 by_hand_zone, by_hand, overall, strength, seasons, team
             ),
         }
+        return with_highlights(connection, payload, where, params, "handedness")
     finally:
         connection.close()
 
@@ -1466,7 +1482,7 @@ def pk(seasons: list[int], strength: str, team: str = "all") -> dict:
         )
         overall = _overall(connection, where, params, "all", "Allowed shots")
         by_zone = _zone_rows(connection, where, params)
-        return {
+        payload = {
             "seasons": seasons,
             "strength": strength,
             "strength_label": STRENGTH_LABELS[strength],
@@ -1480,6 +1496,7 @@ def pk(seasons: list[int], strength: str, team: str = "all") -> dict:
             "hexes": hex_bins(connection, where, params),
             "headline": _pk_headline(overall, by_zone, strength, seasons, team),
         }
+        return with_highlights(connection, payload, where, params, "pk")
     finally:
         connection.close()
 
@@ -1569,7 +1586,7 @@ def matchup(seasons: list[int], strength: str, team_a: str, team_b: str) -> dict
             top_overlap = max(row["overlap"] for row in interesting)
             for row in combined:
                 row["highlight"] = row["key"] != "other" and row["overlap"] == top_overlap and top_overlap > 0
-        return {
+        payload = {
             "seasons": seasons,
             "strength": strength,
             "strength_label": STRENGTH_LABELS[strength],
@@ -1582,5 +1599,8 @@ def matchup(seasons: list[int], strength: str, team_a: str, team_b: str) -> dict
             "by_zone": combined,
             "headline": _matchup_headline(team_a, team_b, combined, strength, seasons),
         }
+        meet_where = f"{pp_where} AND opponent_code = ?"
+        meet_params = list(pp_params) + [team_b]
+        return with_highlights(connection, payload, meet_where, meet_params, "matchup")
     finally:
         connection.close()

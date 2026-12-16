@@ -1,4 +1,5 @@
 import { formatInt, formatPct, formatSigned } from "../format.js";
+import { freshClass, Highlights } from "./Highlights.jsx";
 import { STAT_COLUMNS, StatTable } from "./StatTable.jsx";
 
 const SEQUENCE_COLUMNS = [
@@ -16,6 +17,8 @@ export function SequenceView({ payload }) {
   );
 
   return (
+    <>
+    <Highlights items={payload.highlights} />
     <main className="layout">
       <section className="tables">
         <div className="panel-head">
@@ -28,7 +31,7 @@ export function SequenceView({ payload }) {
         <StatTable
           columns={SEQUENCE_COLUMNS}
           rows={payload.by_sequence}
-          rowClassName={(row) => (!row.qualified ? "thin" : "")}
+          rowClassName={(row) => freshClass(row, payload.highlight_keys, !row.qualified ? "thin" : "")}
         />
       </section>
       {payload.by_timing?.length ? (
@@ -81,5 +84,6 @@ export function SequenceView({ payload }) {
         </div>
       </section>
     </main>
+    </>
   );
 }

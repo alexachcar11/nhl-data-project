@@ -1,4 +1,5 @@
 import { formatInt, formatPct, formatSigned, toggleSort } from "../format.js";
+import { freshClass, Highlights } from "./Highlights.jsx";
 import { StatTable } from "./StatTable.jsx";
 
 const REGRESS_COLUMNS = [
@@ -25,6 +26,7 @@ export function RegressView({ payload, sort, onSort, mode, onMode }) {
   return (
     <>
       <p className="headline">{payload.headline}</p>
+      <Highlights items={payload.highlights} />
       <section className="player-panel">
         <div className="panel-head">
           <h2>Due to regress</h2>
@@ -60,7 +62,7 @@ export function RegressView({ payload, sort, onSort, mode, onMode }) {
           rows={payload.by_player}
           sort={sort}
           onSort={(key) => onSort(toggleSort(sort, key, ["label", "team_label"]))}
-          rowClassName={(row) => (row.qualified ? "" : "thin")}
+          rowClassName={(row) => freshClass(row, payload.highlight_keys, row.qualified ? "" : "thin")}
           renderCell={(row, column) => {
             if (column.key === "gax_rate_delta") {
               const scaled = row.gax_rate_delta == null ? null : row.gax_rate_delta * 100;

@@ -82,8 +82,36 @@ INSERT INTO shots (
     goal, shot_type, x, y, xg,
     is_power_play, strength, zone, shooting_skaters, defending_skaters,
     shot_rebound, shot_rush, time_since_last_event, last_event_category, last_event_shot,
-    period, period_time, time_remaining, sequence_bucket, timing_bucket
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    period, period_time, time_remaining, sequence_bucket, timing_bucket,
+    shot_key, first_seen_at, last_seen_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(shot_key) DO UPDATE SET
+    team_code = excluded.team_code,
+    opponent_code = excluded.opponent_code,
+    shooter_name = excluded.shooter_name,
+    shooter_hand = excluded.shooter_hand,
+    shooter_position = excluded.shooter_position,
+    goal = excluded.goal,
+    shot_type = excluded.shot_type,
+    x = excluded.x,
+    y = excluded.y,
+    xg = excluded.xg,
+    is_power_play = excluded.is_power_play,
+    strength = excluded.strength,
+    zone = excluded.zone,
+    shooting_skaters = excluded.shooting_skaters,
+    defending_skaters = excluded.defending_skaters,
+    shot_rebound = excluded.shot_rebound,
+    shot_rush = excluded.shot_rush,
+    time_since_last_event = excluded.time_since_last_event,
+    last_event_category = excluded.last_event_category,
+    last_event_shot = excluded.last_event_shot,
+    period = excluded.period,
+    period_time = excluded.period_time,
+    time_remaining = excluded.time_remaining,
+    sequence_bucket = excluded.sequence_bucket,
+    timing_bucket = excluded.timing_bucket,
+    last_seen_at = excluded.last_seen_at
 """
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS shots (
@@ -114,13 +142,20 @@ CREATE TABLE IF NOT EXISTS shots (
     period_time REAL,
     time_remaining REAL,
     sequence_bucket TEXT,
-    timing_bucket TEXT
+    timing_bucket TEXT,
+    shot_key TEXT,
+    first_seen_at TEXT,
+    last_seen_at TEXT
 );
 CREATE TABLE IF NOT EXISTS ingest_meta (
     season INTEGER PRIMARY KEY,
     source_url TEXT,
     loaded_at TEXT NOT NULL,
     remote_modified TEXT
+);
+CREATE TABLE IF NOT EXISTS app_state (
+    key TEXT PRIMARY KEY,
+    value TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_pp ON shots (is_power_play, season, strength, team_code);
 CREATE INDEX IF NOT EXISTS idx_pp_shooter ON shots (is_power_play, season, shooter_id);
@@ -253,6 +288,56 @@ def truthy_flag(value: int | None) -> bool:
     return bool(value)
 
 
+def make_shot_key(
+    season: int | None,
+    game_id: int | None,
+    period: int | None,
+    period_time: float | None,
+    shooter_id: int | None,
+    x: float,
+    y: float,
+    shot_type: str,
+    goal: int,
+) -> str:
+    """Stable identity for a MoneyPuck unblocked shot. Used to upsert instead of replacing a season."""
+    clock = "" if period_time is None else f"{period_time:.3f}"
+    return "|".join(
+        (
+            str(season or ""),
+            str(game_id or ""),
+            str(period or ""),
+            clock,
+            str(shooter_id or ""),
+            f"{x:.2f}",
+            f"{y:.2f}",
+            shot_type or "",
+            str(goal),
+        )
+    )
+
+
+def utc_now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def get_state(connection: sqlite3.Connection, key: str) -> str | None:
+    row = connection.execute("SELECT value FROM app_state WHERE key = ?", (key,)).fetchone()
+    return row[0] if row else None
+
+
+def set_state(connection: sqlite3.Connection, key: str, value: str | None) -> None:
+    if value is None:
+        connection.execute("DELETE FROM app_state WHERE key = ?", (key,))
+        return
+    connection.execute(
+        """
+        INSERT INTO app_state (key, value) VALUES (?, ?)
+        ON CONFLICT(key) DO UPDATE SET value = excluded.value
+        """,
+        (key, value),
+    )
+
+
 def classify_sequence(
     rebound: int | None,
     rush: int | None,
@@ -290,9 +375,10 @@ def classify_timing(period_time: float | None, time_remaining: float | None) -> 
     return "early" if elapsed < 600 else "late"
 
 
-def load_zip(connection: sqlite3.Connection, path: Path) -> tuple[int, int]:
+def load_zip(connection: sqlite3.Connection, path: Path, seen_at: str) -> tuple[int, int, int]:
     kept = 0
     power_plays = 0
+    inserted = 0
     with zipfile.ZipFile(path) as archive:
         names = [name for name in archive.namelist() if name.lower().endswith(".csv")]
         if not names:
@@ -348,10 +434,13 @@ def load_zip(connection: sqlite3.Connection, path: Path) -> tuple[int, int]:
                 period = optional_int(row, columns, "period")
                 period_time = optional_float(row, columns, "period_time")
                 remaining = optional_float(row, columns, "time_remaining")
+                season = as_int(row.get(columns["season"]))
+                game_id = as_int(row.get(columns["game_id"])) if "game_id" in columns else None
+                key = make_shot_key(season, game_id, period, period_time, shooter_id, x, y, shot_type, goal)
                 batch.append(
                     (
-                        as_int(row.get(columns["season"])),
-                        as_int(row.get(columns["game_id"])) if "game_id" in columns else None,
+                        season,
+                        game_id,
                         shooting_club(row, columns, team),
                         opponent_club(row, columns, team),
                         shooter_id,
@@ -378,16 +467,37 @@ def load_zip(connection: sqlite3.Connection, path: Path) -> tuple[int, int]:
                         remaining,
                         classify_sequence(rebound, rush, last_event, gap),
                         classify_timing(period_time, remaining),
+                        key,
+                        seen_at,
+                        seen_at,
                     )
                 )
                 kept += 1
                 power_plays += 1 if strength else 0
                 if len(batch) >= 5000:
-                    connection.executemany(INSERT_SQL, batch)
+                    inserted += _upsert_batch(connection, batch)
                     batch.clear()
             if batch:
-                connection.executemany(INSERT_SQL, batch)
-    return kept, power_plays
+                inserted += _upsert_batch(connection, batch)
+    return kept, power_plays, inserted
+
+
+def _upsert_batch(connection: sqlite3.Connection, batch: list[tuple]) -> int:
+    """Insert new keys; updates do not count as new for highlights."""
+    keys = [row[-3] for row in batch]
+    existing = set()
+    for offset in range(0, len(keys), 500):
+        chunk = keys[offset : offset + 500]
+        placeholders = ", ".join("?" for _ in chunk)
+        existing.update(
+            row[0]
+            for row in connection.execute(
+                f"SELECT shot_key FROM shots WHERE shot_key IN ({placeholders})",
+                chunk,
+            )
+        )
+    connection.executemany(INSERT_SQL, batch)
+    return sum(1 for key in keys if key not in existing)
 
 
 def connect_db() -> sqlite3.Connection:
@@ -407,7 +517,65 @@ def connect_db() -> sqlite3.Connection:
             connection.execute("DELETE FROM ingest_meta")
             connection.commit()
     connection.executescript(SCHEMA)
+    _migrate_shot_identity(connection)
     return connection
+
+
+def _migrate_shot_identity(connection: sqlite3.Connection) -> None:
+    columns = {row[1] for row in connection.execute("PRAGMA table_info(shots)")}
+    for name, definition in (
+        ("shot_key", "TEXT"),
+        ("first_seen_at", "TEXT"),
+        ("last_seen_at", "TEXT"),
+    ):
+        if name not in columns:
+            connection.execute(f"ALTER TABLE shots ADD COLUMN {name} {definition}")
+    connection.execute(
+        """
+        CREATE TABLE IF NOT EXISTS app_state (
+            key TEXT PRIMARY KEY,
+            value TEXT
+        )
+        """
+    )
+    missing = connection.execute(
+        "SELECT COUNT(*) FROM shots WHERE shot_key IS NULL OR shot_key = ''"
+    ).fetchone()[0]
+    if missing:
+        stamp = get_state(connection, "last_refresh_at") or utc_now()
+        rows = connection.execute(
+            """
+            SELECT rowid, season, game_id, period, period_time, shooter_id, x, y, shot_type, goal
+            FROM shots
+            WHERE shot_key IS NULL OR shot_key = ''
+            """
+        ).fetchall()
+        used: set[str] = {
+            row[0]
+            for row in connection.execute(
+                "SELECT shot_key FROM shots WHERE shot_key IS NOT NULL AND shot_key != ''"
+            )
+        }
+        updates = []
+        for row in rows:
+            key = make_shot_key(
+                row[1], row[2], row[3], row[4], row[5], row[6], row[7], row[8], row[9]
+            )
+            if key in used:
+                key = f"{key}|{row[0]}"
+            used.add(key)
+            updates.append((key, stamp, stamp, row[0]))
+        connection.executemany(
+            "UPDATE shots SET shot_key = ?, first_seen_at = COALESCE(first_seen_at, ?), last_seen_at = ? WHERE rowid = ?",
+            updates,
+        )
+        connection.commit()
+        print(f"Backfilled shot keys for {len(updates):,} existing rows.")
+        if not get_state(connection, "last_refresh_at"):
+            set_state(connection, "last_refresh_at", stamp)
+    connection.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_shots_key ON shots(shot_key)")
+    connection.execute("CREATE INDEX IF NOT EXISTS idx_shots_first_seen ON shots (first_seen_at)")
+    connection.commit()
 
 
 def season_loaded(connection: sqlite3.Connection, season: int) -> bool:
@@ -441,10 +609,9 @@ def should_refresh_current(connection: sqlite3.Connection, season: int, url: str
     return stored != stamp
 
 
-def load_season(connection: sqlite3.Connection, season: int, refresh: bool) -> None:
+def load_season(connection: sqlite3.Connection, season: int, refresh: bool, seen_at: str) -> int:
     path, url = download(season, refresh=refresh)
-    connection.execute("DELETE FROM shots WHERE season = ?", (season,))
-    kept, power_plays = load_zip(connection, path)
+    kept, power_plays, inserted = load_zip(connection, path, seen_at)
     remote = remote_modified(url)
     connection.execute(
         """
@@ -458,12 +625,17 @@ def load_season(connection: sqlite3.Connection, season: int, refresh: bool) -> N
         (
             season,
             url,
-            datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            seen_at,
             remote.strftime("%Y-%m-%dT%H:%M:%SZ") if remote else None,
         ),
     )
     connection.commit()
-    print(f"{path.name}: {kept:,} regular-season shots, {power_plays:,} power-play shots")
+    updated = kept - inserted
+    print(
+        f"{path.name}: {kept:,} regular-season shots ({inserted:,} new, {updated:,} updated), "
+        f"{power_plays:,} power-play shots"
+    )
+    return inserted
 
 
 def ensure_data(seasons: tuple[int, ...] | None = None) -> tuple[int, ...]:
@@ -472,18 +644,33 @@ def ensure_data(seasons: tuple[int, ...] | None = None) -> tuple[int, ...]:
     print(f"NHL season start year: {current}. Loading {requested[0]}–{requested[-1]}.")
     connection = connect_db()
     try:
+        previous_refresh = get_state(connection, "last_refresh_at")
+        seen_at = utc_now()
+        new_rows = 0
         for season in requested:
             if season == current:
                 url = first_available_url(season)
                 if should_refresh_current(connection, season, url):
-                    load_season(connection, season, refresh=True)
+                    new_rows += load_season(connection, season, refresh=True, seen_at=seen_at)
                 else:
                     print(f"{season}: current season is already up to date")
                 continue
             if season_loaded(connection, season):
                 print(f"{season}: already in the database")
                 continue
-            load_season(connection, season, refresh=False)
+            new_rows += load_season(connection, season, refresh=False, seen_at=seen_at)
+        if new_rows and previous_refresh:
+            set_state(connection, "highlight_since", previous_refresh)
+            set_state(connection, "last_refresh_at", seen_at)
+            connection.commit()
+            print(f"Refresh highlights: {new_rows:,} new shots since {previous_refresh}")
+        elif new_rows and not previous_refresh:
+            set_state(connection, "last_refresh_at", seen_at)
+            set_state(connection, "highlight_since", None)
+            connection.commit()
+            print(f"Initial load stored {new_rows:,} shots. Later refreshes will highlight only new rows.")
+        else:
+            print("No new shots; keeping the previous refresh highlights.")
     finally:
         connection.close()
     return requested

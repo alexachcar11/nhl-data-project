@@ -17,7 +17,7 @@ npm install
 npm run dev
 ```
 
-The API listens on http://127.0.0.1:8765. On first launch it downloads MoneyPuck shot files for the recent regular seasons and stores them in a local SQLite database. Vite serves the page at http://127.0.0.1:5173 and proxies `/api` to that API.
+The API listens on http://127.0.0.1:8765. On first launch it downloads MoneyPuck shot files for the recent regular seasons and stores them in a local SQLite database. Later launches upsert by shot identity: new games are inserted, older rows stay, and existing rows can update xG or flags without being deleted. Cards on each tab highlight what is new since the last ingest that added shots. Vite serves the page at http://127.0.0.1:5173 and proxies `/api` to that API.
 
 To open the built page from the Python server instead of Vite:
 
@@ -48,7 +48,7 @@ Rink color is either shooting percentage or expected goals. A hex needs enough s
 
 ### Power play
 
-**League.** Offensive-zone map plus a team table of shots, goals, shooting %, xG %, and GAx. Choosing a team limits the rink to that club.
+**League.** Offensive-zone map plus a team table of shots, goals, shooting %, xG %, and GAx. Choosing a team limits the rink to that club. After a refresh, cards call out new power-play goals, including a club that scored more than once in a newly added game.
 
 **Shot Data.** The same rates by shot type, by zone, and in a type-by-zone grid. Each grid cell is the shooting percentage with the shot count underneath. Net front is within 15 feet of the net. The slot is between the dots and inside 35 feet.
 

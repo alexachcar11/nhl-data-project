@@ -1,4 +1,5 @@
 import { formatInt, formatPct, formatSigned } from "../format.js";
+import { Highlights } from "./Highlights.jsx";
 import { STAT_COLUMNS, StatTable } from "./StatTable.jsx";
 
 export function ShotDataView({ payload }) {
@@ -6,8 +7,11 @@ export function ShotDataView({ payload }) {
     payload.by_type_zone.some((row) => row.zone === zone.id),
   );
   const lookup = new Map(payload.by_type_zone.map((row) => [`${row.shot_type}|${row.zone}`, row]));
+  const freshCells = new Set(payload.type_highlight_keys || []);
 
   return (
+    <>
+    <Highlights items={payload.type_highlights} />
     <main className="layout">
       <section className="tables">
         <div className="panel-head">
@@ -55,7 +59,7 @@ export function ShotDataView({ payload }) {
                       ? ""
                       : `${formatPct(found.mean_xg)} expected, ${formatSigned(found.gax)} goals above expected`;
                     return (
-                      <td key={zone.id} className={found.qualified ? "" : "thin"} title={title}>
+                      <td key={zone.id} className={[found.qualified ? "" : "thin", freshCells.has(`${typeRow.key}|${zone.id}`) ? "fresh-cell" : ""].filter(Boolean).join(" ")} title={title}>
                         <span className="cell-pct">{formatPct(found.sh_pct)}</span>
                         <span className="cell-n">{formatInt(found.attempts)}</span>
                       </td>
@@ -68,5 +72,6 @@ export function ShotDataView({ payload }) {
         </div>
       </section>
     </main>
+    </>
   );
 }

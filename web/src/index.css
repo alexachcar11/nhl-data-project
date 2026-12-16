@@ -21,7 +21,7 @@ body {
   line-height: 1.45;
 }
 
-.mast, .parents, .status, .headline, .layout, .compare-panel, .player-panel, .identity-panel, .pk-extra, footer {
+.mast, .parents, .status, .headline, .highlights, .layout, .compare-panel, .player-panel, .identity-panel, .pk-extra, footer {
   width: min(1120px, calc(100% - 32px));
   margin-left: auto;
   margin-right: auto;
@@ -30,7 +30,8 @@ body {
 #league-shared { width: 100%; }
 
 #league-shared > .status,
-#league-shared > .headline {
+#league-shared > .headline,
+#league-shared .highlights {
   width: min(1120px, calc(100% - 32px));
   margin-left: auto;
   margin-right: auto;
@@ -379,6 +380,13 @@ legend {
   font-size: 0.85rem;
 }
 
+.highlights { margin: 0 0 12px; }
+
+.highlight-card {
+  border-color: rgba(157, 28, 43, 0.35);
+  box-shadow: inset 3px 0 0 var(--red);
+}
+
 .compare-picks {
   display: flex;
   flex-wrap: wrap;
@@ -443,6 +451,8 @@ button.linkish {
 }
 
 tr.picked td { box-shadow: inset 3px 0 0 var(--red); }
+
+tr.fresh td { background: rgba(157, 28, 43, 0.07); }
 
 .panel-head h2 {
   margin: 0;
@@ -529,6 +539,8 @@ td {
 tr.thin td,
 td.thin,
 td.thin .cell-n { color: var(--fade); }
+
+td.fresh-cell { background: rgba(157, 28, 43, 0.07); }
 
 tbody tr:hover td { background: rgba(157, 28, 43, 0.05); }
 
